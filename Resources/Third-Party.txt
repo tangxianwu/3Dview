@@ -1,0 +1,23 @@
+STEPView bundles unmodified code from the Homebrew arm64_sequoia bottles of
+Open CASCADE Technology 7.9.3 (Homebrew revision 1), oneTBB, FreeType, libpng
+and Brotli. The packaged dynamic libraries have relocated dependency paths.
+Use the pinned digests in build.sh to obtain the exact binaries.
+
+Open CASCADE Technology — LGPL 2.1 with the Open CASCADE exception
+https://github.com/Open-Cascade-SAS/OCCT/tree/V7_9_3
+https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/o/opencascade.rb
+
+oneTBB — Apache-2.0
+https://github.com/uxlfoundation/oneTBB/tree/v2023.2.0
+
+FreeType — FreeType License
+https://gitlab.freedesktop.org/freetype/freetype
+https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/f/freetype.rb
+
+libpng — PNG Reference Library license
+https://github.com/pnggroup/libpng
+https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/lib/libpng.rb
+
+Brotli — MIT
+https://github.com/google/brotli
+https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/b/brotli.rb

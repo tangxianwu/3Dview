@@ -1,0 +1,82 @@
+#!/bin/bash
+set -euo pipefail
+
+project=$(cd "$(dirname "$0")" && pwd)
+app_dir=${1:-"$project/build/STEPView.app"}
+mkdir -p "$(dirname "$app_dir")"
+app_dir="$(cd "$(dirname "$app_dir")" && pwd)/$(basename "$app_dir")"
+build_dir=${STEPVIEW_BUILD_DIR:-"$project/build"}
+deps_dir=${STEPVIEW_DEPS_DIR:-"$build_dir/deps"}
+mkdir -p "$build_dir" "$deps_dir"
+build_dir=$(cd "$build_dir" && pwd)
+deps_dir=$(cd "$deps_dir" && pwd)
+
+if [[ "$(uname -m)" != arm64 ]]; then
+    printf '%s\n' '请在 Apple 芯片的 Mac 上构建。' >&2
+    exit 1
+fi
+
+fetch_bottle() {
+    local name="$1" digest="$2" archive="$deps_dir/$1-$2.tar.gz" token
+    [[ -d "$deps_dir/$name" ]] && return
+    if [[ ! -f "$archive" ]]; then
+        token=$(curl -fLsS "https://ghcr.io/token?service=ghcr.io&scope=repository:homebrew/core/$name:pull" |
+            /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+        curl -fLsS --retry 2 -H "Authorization: Bearer $token" \
+            "https://ghcr.io/v2/homebrew/core/$name/blobs/sha256:$digest" -o "$archive.part"
+        mv "$archive.part" "$archive"
+    fi
+    printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c
+    tar -xzf "$archive" -C "$deps_dir"
+}
+
+fetch_bottle opencascade b62765e91c1b704cbee71297fc1901beb9db38d6a08d720735b490c10684b957
+fetch_bottle tbb b42c154310ff3819dd5efcef8a52e6f12547bf52d2299c9e60bf88e4c22b46bd
+fetch_bottle freetype 74ee3577ff475f019e379070f89dca205e9d90742fe18623722ea455482a4d05
+fetch_bottle libpng 6461c4dde6a693b559c531357b32126bd649ab67f53db5a5b70c25a5c12de4f1
+fetch_bottle brotli 7b92f3978056e44ac3f4bb6f5fc1ec31278a6b5972706236e8988e7c255cb3d4
+
+staging=$(mktemp -d "$build_dir/stepview.XXXXXX")
+trap 'rm -rf "$staging"' EXIT
+bundle="$staging/STEPView.app/Contents"
+frameworks="$bundle/Frameworks"
+mkdir -p "$bundle/MacOS" "$bundle/Resources/Licenses" "$frameworks"
+
+occt="$deps_dir/opencascade/7.9.3_1"
+cp "$project/Resources/Info.plist" "$bundle/Info.plist"
+cp "$project/Resources/Viewport.metal" "$bundle/Resources/"
+cp "$project/Resources/AppIcon.icns" "$bundle/Resources/"
+cp "$project/Resources/Third-Party.txt" "$bundle/Resources/Licenses/"
+cp "$project/Resources/FreeType-LICENSE.txt" "$bundle/Resources/Licenses/"
+
+roots=(TKDESTEP TKXCAF TKRWMesh TKMesh TKBRep TKTopAlgo TKG3d TKMath TKLCAF TKernel)
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=15.0 -isystem "$occt/include/opencascade" \
+    -c "$project/Sources/STEPImport.cpp" -o "$staging/STEPImport.o"
+/usr/bin/python3 "$project/bundle-libraries.py" "$deps_dir" "$frameworks" "${roots[@]}"
+
+links=()
+for lib in "${roots[@]}"; do
+    links+=("$frameworks/lib$lib.7.9.dylib")
+done
+xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 -O \
+    -import-objc-header "$project/Sources/STEPImport.h" \
+    "$project/Sources/App.swift" "$project/Sources/Viewport.swift" "$staging/STEPImport.o" "${links[@]}" \
+    -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$bundle/MacOS/STEPView"
+
+cp "$occt"/share/doc/opencascade/{LICENSE_LGPL_21.txt,OCCT_LGPL_EXCEPTION.txt} "$bundle/Resources/Licenses/"
+for spec in 'tbb:LICENSE*' 'freetype:LICENSE*' 'freetype:FTL.TXT' 'libpng:LICENSE*' 'brotli:LICENSE*'; do
+    name=${spec%:*}
+    pattern=${spec#*:}
+    while IFS= read -r file; do
+        cp "$file" "$bundle/Resources/Licenses/$name-$(basename "$file")"
+    done < <(find "$deps_dir/$name" -type f -iname "$pattern")
+done
+
+codesign --force --sign - "$staging/STEPView.app"
+codesign --verify --deep --strict "$staging/STEPView.app"
+if [[ -e "$app_dir" ]]; then
+    [[ -f "$app_dir/Contents/MacOS/STEPView" ]] || { printf '目标已存在：%s\n' "$app_dir" >&2; exit 1; }
+    rm -rf "$app_dir"
+fi
+mv "$staging/STEPView.app" "$app_dir"
+printf '%s\n' "$app_dir"
