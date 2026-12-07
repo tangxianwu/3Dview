@@ -51,7 +51,7 @@ cp "$project/Resources/Third-Party.txt" "$bundle/Resources/Licenses/"
 cp "$project/Resources/FreeType-LICENSE.txt" "$bundle/Resources/Licenses/"
 
 roots=(TKDESTEP TKDEIGES TKXSBase TKDEGLTF TKDEOBJ TKDESTL TKXCAF TKRWMesh TKMesh TKBRep TKTopAlgo TKG3d TKMath TKLCAF TKernel)
-xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=15.0 -isystem "$occt/include/opencascade" \
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 -isystem "$occt/include/opencascade" \
     -c "$project/Sources/STEPImport.cpp" -o "$staging/STEPImport.o"
 /usr/bin/python3 "$project/bundle-libraries.py" "$deps_dir" "$frameworks" "${roots[@]}"
 
@@ -59,9 +59,11 @@ links=()
 for lib in "${roots[@]}"; do
     links+=("$frameworks/lib$lib.7.9.dylib")
 done
-xcrun swiftc -swift-version 6 -target arm64-apple-macosx15.0 -O \
+xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 -O \
     -import-objc-header "$project/Sources/STEPImport.h" \
-    "$project/Sources/App.swift" "$project/Sources/Viewport.swift" "$project/Sources/DWGImport.swift" \
+    "$project/Sources/App.swift" "$project/Sources/Models.swift" "$project/Sources/Viewport.swift" \
+    "$project/Sources/DWGImport.swift" "$project/Sources/LiquidGlassComponents.swift" \
+    "$project/Sources/WorkspaceView.swift" \
     "$staging/STEPImport.o" "${links[@]}" \
     -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$bundle/MacOS/3Dview"
 

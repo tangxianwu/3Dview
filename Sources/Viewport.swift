@@ -1,8 +1,10 @@
 import AppKit
 import MetalKit
+import QuartzCore
 import simd
 
-enum StandardView: String, CaseIterable {
+/// 预设的标准工程视角。
+enum StandardView: String, CaseIterable, Identifiable, Hashable, Sendable {
     case isometric = "等轴测"
     case front = "前视"
     case back = "后视"
@@ -10,6 +12,44 @@ enum StandardView: String, CaseIterable {
     case right = "右视"
     case top = "俯视"
     case bottom = "仰视"
+
+    var id: String { rawValue }
+
+    var shortTitle: String {
+        switch self {
+        case .isometric: "等轴"
+        case .front: "前"
+        case .back: "后"
+        case .left: "左"
+        case .right: "右"
+        case .top: "俯"
+        case .bottom: "仰"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .isometric: "cube"
+        case .front: "square.inset.filled"
+        case .back: "square.dashed.inset.filled"
+        case .left: "arrow.left.square"
+        case .right: "arrow.right.square"
+        case .top: "arrow.down.square"
+        case .bottom: "arrow.up.square"
+        }
+    }
+
+    var shortcutDigit: String {
+        switch self {
+        case .isometric: "1"
+        case .front: "2"
+        case .back: "3"
+        case .left: "4"
+        case .right: "5"
+        case .top: "6"
+        case .bottom: "7"
+        }
+    }
 
     var rotation: simd_quatf {
         let back: SIMD3<Float> = switch self {
@@ -33,6 +73,34 @@ enum StandardView: String, CaseIterable {
     }
 }
 
+/// 视口背景影棚主题风格，为液态玻璃悬浮控件提供丰富且柔和的光影基底。
+enum ViewportBackdropStyle: String, CaseIterable, Identifiable, Sendable {
+    case automatic
+    case studioDark
+    case galleryLight
+    case slate
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .automatic: "跟随系统"
+        case .studioDark: "深邃影棚"
+        case .galleryLight: "浅色展台"
+        case .slate: "工业灰蓝"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .automatic: "circle.lefthalf.filled"
+        case .studioDark: "moon.stars"
+        case .galleryLight: "sun.max"
+        case .slate: "paintpalette"
+        }
+    }
+}
+
 struct ModelError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
@@ -51,6 +119,10 @@ struct RenderMesh {
     let dimensionUnit: String
     var notice: String? = nil
     var hasReferenceGeometry = false
+
+    var triangleCount: Int { indexCount / 3 }
+    var edgeSegmentCount: Int { edgeVertexCount / 2 }
+    var lineSegmentCount: Int { lineVertexCount / 2 }
 
     @concurrent static func load(_ url: URL, device: any MTLDevice,
                                  showReferences: Bool = false) async throws -> sending RenderMesh {
@@ -91,10 +163,17 @@ struct RenderMesh {
             dimensions: SIMD3(geometry.width, geometry.depth, geometry.height),
             halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z),
             dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm",
-            notice: geometry.hasReferenceGeometry && !showReferences ? "已隐藏运动范围参考几何，可在顶栏「视图」菜单中显示。" : nil,
+            notice: geometry.hasReferenceGeometry && !showReferences ? "已隐藏运动范围参考几何，可在视图控制中恢复显示。" : nil,
             hasReferenceGeometry: geometry.hasReferenceGeometry
         )
     }
+}
+
+private struct BackgroundUniforms {
+    var topColor: SIMD4<Float>
+    var bottomColor: SIMD4<Float>
+    var glowColor: SIMD4<Float>
+    var params: SIMD4<Float>
 }
 
 private struct CameraUniforms {
@@ -104,10 +183,23 @@ private struct CameraUniforms {
     var projection: SIMD4<Float>
 }
 
+private struct CameraTransition {
+    let startRotation: simd_quatf
+    let targetRotation: simd_quatf
+    let startPan: SIMD2<Float>
+    let targetPan: SIMD2<Float>
+    let startHalfHeight: Float
+    let targetHalfHeight: Float
+    let startTime: CFTimeInterval
+    let duration: CFTimeInterval
+}
+
 final class Viewport: MTKView, MTKViewDelegate {
     private let queue: any MTLCommandQueue
+    private let backgroundPipeline: any MTLRenderPipelineState
     private let surfacePipeline: any MTLRenderPipelineState
     private let edgePipeline: any MTLRenderPipelineState
+    private let backgroundDepth: any MTLDepthStencilState
     private let surfaceDepth: any MTLDepthStencilState
     private let edgeDepth: any MTLDepthStencilState
 
@@ -116,10 +208,22 @@ final class Viewport: MTKView, MTKViewDelegate {
     private var pan = SIMD2<Float>.zero
     private var halfHeight: Float = 1.25
     private var dragPoint: NSPoint?
+    private var isDragging = false
+    private var rightDownPoint: NSPoint?
+    private var didRightDrag = false
+    private var needsInitialFit = false
+    private var activeTransition: CameraTransition?
 
     var orientation: simd_quatf { rotation }
     var onCameraChange: (() -> Void)?
+    var onManualOrbit: (() -> Void)?
+    var onContextMenuRequest: ((NSEvent, NSView) -> NSMenu?)?
+
     var showsEdges = true { didSet { needsDisplay = true } }
+    var backdropStyle: ViewportBackdropStyle = .automatic { didSet { needsDisplay = true } }
+    var prefersReducedMotion = false
+    var prefersReducedTransparency = false { didSet { needsDisplay = true } }
+    var prefersIncreasedContrast = false { didSet { needsDisplay = true } }
     var hasEdges: Bool { mesh?.edges != nil }
 
     init(device: any MTLDevice) throws {
@@ -136,19 +240,32 @@ final class Viewport: MTKView, MTKViewDelegate {
         pipeline.colorAttachments[0].pixelFormat = format
         pipeline.depthAttachmentPixelFormat = .depth32Float
         pipeline.rasterSampleCount = samples
+
+        pipeline.vertexFunction = library.makeFunction(name: "backgroundVertex")
+        pipeline.fragmentFunction = library.makeFunction(name: "backgroundFragment")
+        backgroundPipeline = try device.makeRenderPipelineState(descriptor: pipeline)
+
         pipeline.vertexFunction = library.makeFunction(name: "surfaceVertex")
         pipeline.fragmentFunction = library.makeFunction(name: "surfaceFragment")
         surfacePipeline = try device.makeRenderPipelineState(descriptor: pipeline)
+
         pipeline.vertexFunction = library.makeFunction(name: "edgeVertex")
         pipeline.fragmentFunction = library.makeFunction(name: "edgeFragment")
         edgePipeline = try device.makeRenderPipelineState(descriptor: pipeline)
 
         let depth = MTLDepthStencilDescriptor()
+        depth.depthCompareFunction = .always
+        depth.isDepthWriteEnabled = false
+        guard let backgroundDepth = device.makeDepthStencilState(descriptor: depth)
+        else { throw ModelError(message: "无法创建背景深度状态。") }
+        self.backgroundDepth = backgroundDepth
+
         depth.depthCompareFunction = .less
         depth.isDepthWriteEnabled = true
         guard let surfaceDepth = device.makeDepthStencilState(descriptor: depth)
         else { throw ModelError(message: "无法创建深度缓冲。") }
         self.surfaceDepth = surfaceDepth
+
         depth.depthCompareFunction = .lessEqual
         depth.isDepthWriteEnabled = false
         guard let edgeDepth = device.makeDepthStencilState(descriptor: depth)
@@ -164,51 +281,199 @@ final class Viewport: MTKView, MTKViewDelegate {
         framebufferOnly = true
         isPaused = true
         enableSetNeedsDisplay = true
-        setAccessibilityLabel("STEP 三维模型视口")
-        setAccessibilityHelp("拖动旋转，按住 Shift 拖动平移，双指捏合或滚动缩放，双击适应窗口。")
-        updateBackground()
+        setAccessibilityLabel("三维模型视口")
+        setAccessibilityHelp("拖动旋转，按住 Shift 或右键拖动平移，双指捏合或滚动缩放，双击适应窗口，右键轻点打开快捷菜单。")
+        updateClearColor()
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private func updateBackground() {
-        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        clearColor = isDark ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
-                            : MTLClearColorMake(0.89, 0.92, 0.96, 1)
+    private var systemIsDark: Bool {
+        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    private func updateClearColor() {
+        clearColor = systemIsDark ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
+                                  : MTLClearColorMake(0.89, 0.92, 0.96, 1)
         needsDisplay = true
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        updateBackground()
+        updateClearColor()
     }
 
-    func show(_ mesh: RenderMesh, from view: StandardView = .isometric) {
+    private func currentBackgroundUniforms() -> BackgroundUniforms {
+        let reduceTrans = prefersReducedTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        let highContrast = prefersIncreasedContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let useDark: Bool = switch backdropStyle {
+        case .automatic: systemIsDark
+        case .studioDark, .slate: true
+        case .galleryLight: false
+        }
+
+        var top: SIMD3<Float>
+        var bottom: SIMD3<Float>
+        var glow: SIMD3<Float>
+        var glowStrength: Float = reduceTrans ? 0.0 : 0.16
+        var vignetteStrength: Float = (reduceTrans || highContrast) ? 0.02 : 0.12
+
+        switch backdropStyle {
+        case .automatic:
+            if useDark {
+                top = SIMD3(0.034, 0.046, 0.072)
+                bottom = SIMD3(0.018, 0.024, 0.038)
+                glow = SIMD3(0.16, 0.34, 0.56)
+            } else {
+                top = SIMD3(0.92, 0.94, 0.97)
+                bottom = SIMD3(0.82, 0.86, 0.92)
+                glow = SIMD3(1.0, 1.0, 1.0)
+                glowStrength = reduceTrans ? 0.0 : 0.14
+                vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.06
+            }
+        case .studioDark:
+            top = SIMD3(0.025, 0.030, 0.044)
+            bottom = SIMD3(0.011, 0.014, 0.022)
+            glow = SIMD3(0.18, 0.28, 0.45)
+        case .galleryLight:
+            top = SIMD3(0.94, 0.95, 0.97)
+            bottom = SIMD3(0.84, 0.88, 0.93)
+            glow = SIMD3(1.0, 0.99, 0.97)
+            glowStrength = reduceTrans ? 0.0 : 0.15
+            vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.05
+        case .slate:
+            top = SIMD3(0.055, 0.082, 0.118)
+            bottom = SIMD3(0.028, 0.042, 0.064)
+            glow = SIMD3(0.24, 0.42, 0.62)
+        }
+
+        if reduceTrans {
+            let flat = (top + bottom) * 0.5
+            top = flat
+            bottom = flat
+        }
+
+        return BackgroundUniforms(
+            topColor: SIMD4(top, 1),
+            bottomColor: SIMD4(bottom, 1),
+            glowColor: SIMD4(glow, 1),
+            params: SIMD4(glowStrength, vignetteStrength, 0, 0)
+        )
+    }
+
+    func show(_ mesh: RenderMesh, from view: StandardView = .isometric, animated: Bool = false) {
         self.mesh = mesh
-        setView(view)
+        if bounds.width < 40 || bounds.height < 40 {
+            cancelCameraAnimation()
+            rotation = view.rotation.normalized
+            pan = .zero
+            halfHeight = 1.25
+            needsInitialFit = true
+            changed()
+        } else {
+            needsInitialFit = false
+            setView(view, animated: animated)
+        }
     }
 
     func clear() {
+        cancelCameraAnimation()
+        needsInitialFit = false
         mesh = nil
         needsDisplay = true
     }
 
-    func setView(_ view: StandardView) {
-        rotation = view.rotation
-        fit()
+    func setView(_ view: StandardView, animated: Bool = true) {
+        let targetRotation = view.rotation
+        let targetHalfHeight = fittedHalfHeight(for: targetRotation) ?? halfHeight
+        animateCamera(toRotation: targetRotation, pan: .zero, halfHeight: targetHalfHeight, animated: animated)
     }
 
     private var aspect: Float { Float(max(bounds.width, 1) / max(bounds.height, 1)) }
 
-    func fit() {
-        guard let mesh else { return }
-        let right = rotation.act(SIMD3(1, 0, 0))
-        let up = rotation.act(SIMD3(0, 1, 0))
+    private func fittedHalfHeight(for targetRotation: simd_quatf) -> Float? {
+        guard let mesh, bounds.width >= 40, bounds.height >= 40 else { return nil }
+        let right = targetRotation.act(SIMD3(1, 0, 0))
+        let up = targetRotation.act(SIMD3(0, 1, 0))
         let horizontal = simd_dot(abs(right), mesh.halfExtents)
         let vertical = simd_dot(abs(up), mesh.halfExtents)
-        halfHeight = max(vertical, horizontal / aspect, 0.001) * 1.24
-        pan = .zero
-        changed()
+        return max(vertical, horizontal / aspect, 0.001) * 1.24
+    }
+
+    func fit(animated: Bool = true) {
+        guard let targetHalfHeight = fittedHalfHeight(for: rotation) else { return }
+        animateCamera(toRotation: rotation, pan: .zero, halfHeight: targetHalfHeight, animated: animated)
+    }
+
+    func zoomBy(_ factor: Float, animated: Bool = true) {
+        guard mesh != nil else { return }
+        let targetHalfHeight = min(max(halfHeight * factor, 0.00005), 500)
+        animateCamera(toRotation: rotation, pan: pan, halfHeight: targetHalfHeight, duration: 0.24, animated: animated)
+    }
+
+    private func animateCamera(toRotation targetRotation: simd_quatf,
+                               pan targetPan: SIMD2<Float>,
+                               halfHeight targetHalfHeight: Float,
+                               duration: CFTimeInterval = 0.38,
+                               animated: Bool) {
+        let reduceMotion = prefersReducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !animated || reduceMotion {
+            cancelCameraAnimation()
+            rotation = targetRotation.normalized
+            pan = targetPan
+            halfHeight = targetHalfHeight
+            changed()
+            return
+        }
+        activeTransition = CameraTransition(
+            startRotation: rotation,
+            targetRotation: targetRotation.normalized,
+            startPan: pan,
+            targetPan: targetPan,
+            startHalfHeight: halfHeight,
+            targetHalfHeight: targetHalfHeight,
+            startTime: CACurrentMediaTime(),
+            duration: duration
+        )
+        isPaused = false
+    }
+
+    private func cancelCameraAnimation() {
+        guard activeTransition != nil else { return }
+        activeTransition = nil
+        isPaused = true
+    }
+
+    private func advanceCameraAnimationIfNeeded() {
+        guard let transition = activeTransition else { return }
+        let elapsed = CACurrentMediaTime() - transition.startTime
+        let progress = min(max(elapsed / transition.duration, 0), 1)
+        // 临界阻尼弹簧归一化响应曲线（无过冲、顺滑收尾）
+        let omega = 9.0
+        let rawMax = 1.0 - (1.0 + omega) * exp(-omega)
+        let raw = 1.0 - (1.0 + omega * progress) * exp(-omega * progress)
+        let eased = Float(min(max(raw / rawMax, 0), 1))
+
+        let startVec = transition.startRotation.vector
+        let targetVec = transition.targetRotation.vector
+        let shortestTarget = simd_dot(startVec, targetVec) < 0
+            ? simd_quatf(vector: -targetVec)
+            : transition.targetRotation
+        rotation = simd_slerp(transition.startRotation, shortestTarget, eased).normalized
+        pan = simd_mix(transition.startPan, transition.targetPan, SIMD2(repeating: eased))
+        let logStart = log(max(transition.startHalfHeight, 0.00005))
+        let logTarget = log(max(transition.targetHalfHeight, 0.00005))
+        halfHeight = exp(logStart + (logTarget - logStart) * eased)
+        onCameraChange?()
+
+        if progress >= 1 {
+            rotation = transition.targetRotation
+            pan = transition.targetPan
+            halfHeight = transition.targetHalfHeight
+            activeTransition = nil
+            isPaused = true
+            onCameraChange?()
+        }
     }
 
     private func changed() {
@@ -216,13 +481,35 @@ final class Viewport: MTKView, MTKViewDelegate {
         onCameraChange?()
     }
 
-    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsDisplay = true }
+    override func layout() {
+        super.layout()
+        applyInitialFitIfReady()
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
+        applyInitialFitIfReady()
+        needsDisplay = true
+    }
+
+    private func applyInitialFitIfReady() {
+        guard needsInitialFit, mesh != nil, bounds.width >= 40, bounds.height >= 40 else { return }
+        needsInitialFit = false
+        fit(animated: false)
+    }
 
     func draw(in view: MTKView) {
+        advanceCameraAnimationIfNeeded()
         guard let descriptor = currentRenderPassDescriptor,
               let drawable = currentDrawable,
               let command = queue.makeCommandBuffer(),
               let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+
+        var bgUniforms = currentBackgroundUniforms()
+        encoder.setRenderPipelineState(backgroundPipeline)
+        encoder.setDepthStencilState(backgroundDepth)
+        encoder.setFragmentBytes(&bgUniforms, length: MemoryLayout<BackgroundUniforms>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
         if let mesh {
             let right = rotation.act(SIMD3(1, 0, 0))
             let up = rotation.act(SIMD3(0, 1, 0))
@@ -247,7 +534,8 @@ final class Viewport: MTKView, MTKViewDelegate {
                 encoder.setDepthStencilState(edgeDepth)
                 encoder.setDepthBias(-0.00008, slopeScale: 0, clamp: 0)
                 if let lines = mesh.lines {
-                    let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    let isDark = backdropStyle == .studioDark || backdropStyle == .slate
+                        || (backdropStyle == .automatic && systemIsDark)
                     var color: SIMD4<Float> = isDark ? SIMD4(0.55, 0.73, 0.92, 1) : SIMD4(0.046, 0.11, 0.19, 1)
                     encoder.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
                     encoder.setVertexBuffer(lines, offset: 0, index: 0)
@@ -268,19 +556,85 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     override var acceptsFirstResponder: Bool { true }
 
-    override func mouseDown(with event: NSEvent) {
-        guard mesh != nil else { return }
-        if event.clickCount == 2 { fit() }
-        dragPoint = convert(event.locationInWindow, from: nil)
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if mesh != nil {
+            addCursorRect(bounds, cursor: isDragging ? .closedHand : .openHand)
+        }
     }
 
-    override func rightMouseDown(with event: NSEvent) { mouseDown(with: event) }
-    override func otherMouseDown(with event: NSEvent) { mouseDown(with: event) }
-    override func mouseUp(with event: NSEvent) { dragPoint = nil }
-    override func rightMouseUp(with event: NSEvent) { dragPoint = nil }
-    override func otherMouseUp(with event: NSEvent) { dragPoint = nil }
-    override func rightMouseDragged(with event: NSEvent) { drag(event, panning: true) }
+    override func mouseDown(with event: NSEvent) {
+        guard mesh != nil else { return }
+        cancelCameraAnimation()
+        if event.clickCount == 2 {
+            fit(animated: true)
+            return
+        }
+        dragPoint = convert(event.locationInWindow, from: nil)
+        isDragging = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard mesh != nil else { return }
+        cancelCameraAnimation()
+        let point = convert(event.locationInWindow, from: nil)
+        dragPoint = point
+        rightDownPoint = point
+        didRightDrag = false
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        guard mesh != nil else { return }
+        cancelCameraAnimation()
+        dragPoint = convert(event.locationInWindow, from: nil)
+        isDragging = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragPoint = nil
+        if isDragging {
+            isDragging = false
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        dragPoint = nil
+        rightDownPoint = nil
+        if isDragging {
+            isDragging = false
+            window?.invalidateCursorRects(for: self)
+        }
+        if !didRightDrag, let menu = onContextMenuRequest?(event, self) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+        didRightDrag = false
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        dragPoint = nil
+        if isDragging {
+            isDragging = false
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        let next = convert(event.locationInWindow, from: nil)
+        if let start = rightDownPoint, hypot(next.x - start.x, next.y - start.y) > 4 {
+            if !didRightDrag {
+                didRightDrag = true
+                isDragging = true
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+        drag(event, panning: true)
+    }
+
     override func otherMouseDragged(with event: NSEvent) { drag(event, panning: true) }
+
     override func mouseDragged(with event: NSEvent) {
         drag(event, panning: event.modifierFlags.contains(.shift))
     }
@@ -294,6 +648,7 @@ final class Viewport: MTKView, MTKViewDelegate {
         } else {
             let delta = simd_quatf(from: arcball(next), to: arcball(previous))
             rotation = (rotation * delta).normalized
+            onManualOrbit?()
             changed()
         }
     }
@@ -314,6 +669,7 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     private func zoom(_ multiplier: Float, around point: NSPoint) {
         guard mesh != nil else { return }
+        cancelCameraAnimation()
         let nextHeight = min(max(halfHeight * multiplier, 0.00005), 500)
         let anchor = SIMD2(Float(point.x - bounds.midX), Float(point.y - bounds.midY))
         pan += anchor * (2 * (nextHeight - halfHeight) / Float(max(bounds.height, 1)))
@@ -323,6 +679,7 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     override func scrollWheel(with event: NSEvent) {
         guard mesh != nil else { return }
+        cancelCameraAnimation()
         if event.modifierFlags.contains(.shift) {
             shift(x: event.scrollingDeltaX, y: event.scrollingDeltaY)
         } else {
@@ -333,48 +690,159 @@ final class Viewport: MTKView, MTKViewDelegate {
     }
 
     override func magnify(with event: NSEvent) {
+        cancelCameraAnimation()
         zoom(exp(-Float(event.magnification)), around: convert(event.locationInWindow, from: nil))
     }
 }
 
+/// 可交互三维坐标方位球（内嵌于液态玻璃球体中），点击轴端或原点即可平滑切换工程标准视角。
 final class AxisView: NSView {
     weak var viewport: Viewport?
+    var onSelectView: ((StandardView) -> Void)?
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    private enum HitTarget: Equatable {
+        case origin
+        case axis(StandardView)
+    }
+
+    private var hoveredTarget: HitTarget? {
+        didSet {
+            if hoveredTarget != oldValue {
+                needsDisplay = true
+                toolTip = switch hoveredTarget {
+                case .origin: "切换为等轴测视图（⌘1）"
+                case .axis(let view): "切换为\(view.rawValue)视图（⌘\(view.shortcutDigit)）"
+                case nil: "点击坐标轴或原点切换标准视图"
+                }
+            }
+        }
+    }
+
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.activeInActiveApp, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        let center = NSPoint(x: bounds.midX, y: bounds.midY)
+        let radius = min(bounds.width, bounds.height) * 0.5
+        return hypot(local.x - center.x, local.y - center.y) <= radius ? self : nil
+    }
+
+    private func projectedAxes() -> [(label: String, view: StandardView, direction: SIMD3<Float>, color: NSColor)] {
+        guard let viewport else { return [] }
+        let rotation = viewport.orientation.inverse
+        let defs: [(String, StandardView, SIMD3<Float>, NSColor)] = [
+            ("X", .right, SIMD3(1, 0, 0), .systemRed),
+            ("Y", .back, SIMD3(0, 1, 0), .systemGreen),
+            ("Z", .top, SIMD3(0, 0, 1), .systemBlue)
+        ]
+        return defs.map { ($0.0, $0.1, rotation.act($0.2), $0.3) }
+            .sorted { $0.2.z < $1.2.z }
+    }
+
+    private func hitTarget(at point: NSPoint) -> HitTarget? {
+        let origin = NSPoint(x: bounds.midX, y: bounds.midY)
+        let axes = projectedAxes()
+        for entry in axes.reversed() {
+            let x = CGFloat(entry.direction.x)
+            let y = CGFloat(entry.direction.y)
+            let tip = NSPoint(x: origin.x + 13.5 * x, y: origin.y + 13.5 * y)
+            if hypot(point.x - tip.x, point.y - tip.y) <= 8.5 {
+                return .axis(entry.view)
+            }
+        }
+        if hypot(point.x - origin.x, point.y - origin.y) <= 7 {
+            return .origin
+        }
+        return nil
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        hoveredTarget = hitTarget(at: point)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoveredTarget = nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        switch hitTarget(at: point) {
+        case .axis(let view):
+            onSelectView?(view)
+        case .origin:
+            onSelectView?(.isometric)
+        case nil:
+            onSelectView?(.isometric)
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let viewport else { return }
-        let rotation = viewport.orientation.inverse
+        let axes = projectedAxes()
+        guard !axes.isEmpty else { return }
         let origin = NSPoint(x: bounds.midX, y: bounds.midY)
-        let axes: [(String, SIMD3<Float>, NSColor)] = [
-            ("X", SIMD3(1, 0, 0), .systemRed),
-            ("Y", SIMD3(0, 1, 0), .systemGreen),
-            ("Z", SIMD3(0, 0, 1), .systemBlue)
-        ]
-        for (label, direction, color) in axes.map({ ($0.0, rotation.act($0.1), $0.2) })
-            .sorted(by: { $0.1.z < $1.1.z }) {
-            let x = CGFloat(direction.x)
-            let y = CGFloat(direction.y)
-            let end = NSPoint(x: origin.x + 20 * x, y: origin.y + 20 * y)
+
+        for entry in axes {
+            let x = CGFloat(entry.direction.x)
+            let y = CGFloat(entry.direction.y)
+            let isBack = entry.direction.z < -0.15
+            let isHovered = hoveredTarget == .axis(entry.view)
+            let end = NSPoint(x: origin.x + 13 * x, y: origin.y + 13 * y)
+            let alpha: CGFloat = isHovered ? 1.0 : (isBack ? 0.55 : 0.96)
+            let strokeColor = entry.color.withAlphaComponent(alpha)
+
             let path = NSBezierPath()
             path.move(to: origin)
             path.line(to: end)
-            path.lineWidth = 1.6
+            path.lineWidth = isHovered ? 2.1 : 1.5
             path.lineCapStyle = .round
-            color.setStroke()
+            strokeColor.setStroke()
             path.stroke()
-            color.setFill()
-            NSBezierPath(ovalIn: NSRect(x: end.x - 2, y: end.y - 2, width: 4, height: 4)).fill()
-            if abs(x) + abs(y) > 0.22 {
-                let text = NSAttributedString(string: label, attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
-                    .foregroundColor: color
+
+            let dotRadius: CGFloat = isHovered ? 3.0 : 2.0
+            strokeColor.setFill()
+            NSBezierPath(ovalIn: NSRect(
+                x: end.x - dotRadius, y: end.y - dotRadius,
+                width: dotRadius * 2, height: dotRadius * 2
+            )).fill()
+
+            if abs(x) + abs(y) > 0.22 || isHovered {
+                let text = NSAttributedString(string: entry.label, attributes: [
+                    .font: NSFont.monospacedSystemFont(ofSize: isHovered ? 9.5 : 8.5, weight: .bold),
+                    .foregroundColor: strokeColor
                 ])
-                text.draw(at: NSPoint(x: origin.x + 29 * x - text.size().width / 2,
-                                      y: origin.y + 29 * y - text.size().height / 2))
+                let size = text.size()
+                text.draw(at: NSPoint(
+                    x: origin.x + 19.5 * x - size.width / 2,
+                    y: origin.y + 19.5 * y - size.height / 2
+                ))
             }
         }
-        NSColor.secondaryLabelColor.setFill()
-        NSBezierPath(ovalIn: NSRect(x: origin.x - 2, y: origin.y - 2, width: 4, height: 4)).fill()
+
+        let originRadius: CGFloat = hoveredTarget == .origin ? 2.8 : 2.0
+        let originColor: NSColor = hoveredTarget == .origin ? .controlAccentColor : .secondaryLabelColor
+        originColor.setFill()
+        NSBezierPath(ovalIn: NSRect(
+            x: origin.x - originRadius, y: origin.y - originRadius,
+            width: originRadius * 2, height: originRadius * 2
+        )).fill()
     }
 }
