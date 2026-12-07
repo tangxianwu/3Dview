@@ -2,10 +2,17 @@
 
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
+#include <BRepTools.hxx>
+#include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <Bnd_Box.hxx>
+#include <IGESCAFControl_Reader.hxx>
+#include <Poly.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
+#include <RWGltf_CafReader.hxx>
 #include <RWMesh_FaceIterator.hxx>
+#include <RWObj_CafReader.hxx>
+#include <RWStl.hxx>
 #include <STEPCAFControl_Reader.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
@@ -13,8 +20,11 @@
 #include <TopoDS.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
+#include <XCAFDoc_VisMaterial.hxx>
 #include <XCAFPrs_DocumentExplorer.hxx>
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -29,25 +39,60 @@ struct STEPModel {
     STEPGeometry geometry{};
 };
 
-static std::unique_ptr<STEPModel> readModel(const char *path) {
-    STEPCAFControl_Reader reader;
-    if (reader.ReadFile(path) != IFSelect_RetDone) {
-        throw std::runtime_error("无法读取 STEP 文件。文件可能已损坏或格式不受支持。");
+static bool readDocument(const char *path, const Handle(TDocStd_Document)& document) {
+    const std::string filename(path);
+    const auto suffix = filename.find_last_of('.');
+    std::string type = suffix == std::string::npos ? "" : filename.substr(suffix + 1);
+    std::transform(type.begin(), type.end(), type.begin(), [](unsigned char c) { return std::tolower(c); });
+    bool read = false;
+    if (type == "step" || type == "stp") {
+        STEPCAFControl_Reader reader;
+        read = reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document);
+    } else if (type == "iges" || type == "igs") {
+        IGESCAFControl_Reader reader;
+        read = reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document);
+    } else if (type == "gltf" || type == "glb" || type == "obj") {
+        RWGltf_CafReader gltf;
+        RWObj_CafReader obj;
+        RWMesh_CafReader& reader = type == "obj" ? static_cast<RWMesh_CafReader&>(obj) : gltf;
+        reader.SetDocument(document);
+        reader.SetSystemCoordinateSystem(RWMesh_CoordinateSystem_Zup);
+        // OBJ is unitless: keep its coordinate scale and only change the up axis.
+        if (type == "obj") reader.SetFileLengthUnit(0.001);
+        read = reader.Perform(path, Message_ProgressRange());
+    } else if (type == "stl" || type == "brep") {
+        BRep_Builder builder;
+        TopoDS_Shape shape;
+        if (type == "stl") {
+            const auto mesh = RWStl::ReadFile(path, Message_ProgressRange());
+            if (!mesh.IsNull()) {
+                TopoDS_Face face;
+                builder.MakeFace(face, mesh);
+                shape = face;
+            }
+        } else {
+            BRepTools::Read(shape, path, builder);
+        }
+        read = !shape.IsNull();
+        if (read) XCAFDoc_DocumentTool::ShapeTool(document->Main())->AddShape(shape, false);
+    } else {
+        throw std::runtime_error("不支持此文件格式。");
     }
+    if (!read) throw std::runtime_error("无法读取模型，文件可能已损坏或包含当前不支持的几何。");
+    return type == "gltf" || type == "glb" || type == "obj" || type == "stl";
+}
 
+static std::unique_ptr<STEPModel> readModel(const char *path) {
     Handle(TDocStd_Document) document = new TDocStd_Document("BinXCAF");
     XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
-    if (!reader.Transfer(document)) {
-        throw std::runtime_error("STEP 文件中没有可转换的几何体。");
-    }
-
+    const bool polygonal = readDocument(path, document);
     auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
     TDF_LabelSequence roots;
     shapeTool->GetFreeShapes(roots);
     Bnd_Box bounds;
     for (int i = 1; i <= roots.Length(); ++i) {
         const auto shape = XCAFDoc_ShapeTool::GetShape(roots.Value(i));
-        if (!shape.IsNull()) BRepBndLib::AddOptimal(shape, bounds, false, false);
+        if (!shape.IsNull()) BRepBndLib::AddOptimal(shape, bounds, polygonal, false);
     }
     if (bounds.IsVoid() || bounds.IsOpen()) {
         throw std::runtime_error("无法确定模型范围。");
@@ -92,10 +137,12 @@ static std::unique_ptr<STEPModel> readModel(const char *path) {
                 throw std::runtime_error("模型顶点过多，无法显示。");
             }
             STEPPoint color{0.29f, 0.45f, 0.62f};
-            if (face.HasFaceColor()) {
-                const auto &rgb = face.FaceColor().GetRGB();
+            const auto& material = face.FaceStyle().Material();
+            if (face.HasFaceColor() || !material.IsNull()) {
+                const auto rgb = (face.HasFaceColor() ? face.FaceColor() : material->BaseColor()).GetRGB();
                 color = {float(rgb.Red()), float(rgb.Green()), float(rgb.Blue())};
             }
+            if (!face.HasNormals()) Poly::ComputeNormals(face.Triangulation());
             const auto first = static_cast<uint32_t>(model->vertices.size());
             for (int i = 1; i <= face.NbNodes(); ++i) {
                 const auto n = face.NormalTransformed(i);
@@ -125,7 +172,7 @@ static std::unique_ptr<STEPModel> readModel(const char *path) {
         }
     }
     if (model->indices.empty()) {
-        throw std::runtime_error("文件中没有可显示的曲面或实体。");
+        throw std::runtime_error("文件中没有可显示的曲面、实体或网格。");
     }
     model->geometry.vertices = model->vertices.data();
     model->geometry.vertexCount = model->vertices.size();

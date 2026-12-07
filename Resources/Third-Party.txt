@@ -1,4 +1,4 @@
-STEPView bundles unmodified code from the Homebrew arm64_sequoia bottles of
+3Dview bundles unmodified code from the Homebrew arm64_sequoia bottles of
 Open CASCADE Technology 7.9.3 (Homebrew revision 1), oneTBB, FreeType, libpng
 and Brotli. The packaged dynamic libraries have relocated dependency paths.
 Use the pinned digests in build.sh to obtain the exact binaries.
@@ -21,3 +21,11 @@ https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/lib/libpng.rb
 Brotli — MIT
 https://github.com/google/brotli
 https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/b/brotli.rb
+
+GNU LibreDWG 0.15 — GPL-3.0-or-later
+3Dview launches the independent dwgread command-line utility and reads its
+standard JSON export. The binaries are from the Homebrew arm64_sequoia bottle
+pinned in build.sh; only their Mach-O loader paths are relocated.
+Corresponding GNU source: https://ftp.gnu.org/gnu/libredwg/libredwg-0.15.tar.gz
+Source SHA-256: 5e6ffef2d680079e25029a88058ca8a1ccae735924ce0bc576331107da740fe6
+Homebrew build recipe: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/lib/libredwg.rb

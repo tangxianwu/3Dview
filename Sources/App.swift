@@ -7,7 +7,7 @@ private final class DropBorder: NSView {
 }
 
 private final class DropView: NSView {
-    var onOpen: ((URL) -> Void)?
+    var onOpen: (([URL]) -> Void)?
     var isTargeted = false {
         didSet {
             dropBorder.layer?.borderWidth = isTargeted ? 3 : 0
@@ -30,15 +30,15 @@ private final class DropView: NSView {
         registerForDraggedTypes([.fileURL])
     }
 
-    private func droppedFile(_ sender: any NSDraggingInfo) -> URL? {
+    private func droppedFiles(_ sender: any NSDraggingInfo) -> [URL] {
         let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [
             .urlReadingFileURLsOnly: true
         ]) as? [URL]
-        return files?.first(where: AppController.isSTEP)
+        return files?.filter(AppController.isSupportedModel) ?? []
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        isTargeted = droppedFile(sender) != nil
+        isTargeted = !droppedFiles(sender).isEmpty
         return isTargeted ? .copy : []
     }
 
@@ -46,24 +46,29 @@ private final class DropView: NSView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         isTargeted = false
-        guard let url = droppedFile(sender) else { return false }
-        onOpen?(url)
+        let files = droppedFiles(sender)
+        guard !files.isEmpty else { return false }
+        onOpen?(files)
         return true
     }
 }
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSMenuItemValidation {
+final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, NSMenuItemValidation,
+                           NSTableViewDataSource, NSTableViewDelegate {
     private let openID = NSToolbarItem.Identifier("open")
     private let viewID = NSToolbarItem.Identifier("standardView")
     private let fitID = NSToolbarItem.Identifier("fit")
     private let edgesID = NSToolbarItem.Identifier("edges")
-    private let stepTypes = [UTType(filenameExtension: "step"), UTType(filenameExtension: "stp")].compactMap { $0 }
+    private static let modelExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "iges", "igs", "brep"]
 
     private var window: NSWindow?
     private var viewport: Viewport?
     private var axis = AxisView()
+    private let fileTable = NSTableView()
     private var emptyState = NSStackView()
+    private let emptyTitle = NSTextField(labelWithString: "打开三维模型")
+    private let emptyHint = NSTextField(labelWithString: "")
     private var loadingState = NSVisualEffectView()
     private var loadingLabel = NSTextField(labelWithString: "")
     private var spinner = NSProgressIndicator()
@@ -72,9 +77,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     private var edgesButton: NSToolbarItem?
     private var viewsButton: NSToolbarItem?
 
-    private var pendingURL: URL?
-    private var isLoading = false
+    private var files: [URL] = []
+    private var selectedFile: URL?
+    private var isReading = false
     private var hasModel = false
+    private var loadError: String?
+    private var renderNotice: String?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
@@ -89,27 +97,27 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
             startReading()
         } catch {
             let alert = NSAlert(error: error)
-            alert.messageText = "STEPView 无法启动"
+            alert.messageText = "3Dview 无法启动"
             alert.runModal()
             NSApp.terminate(nil)
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        if let url = urls.first(where: Self.isSTEP) { requestOpen(url) }
+        openFiles(urls)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
-    static func isSTEP(_ url: URL) -> Bool {
-        url.isFileURL && ["step", "stp"].contains(url.pathExtension.lowercased())
+    static func isSupportedModel(_ url: URL) -> Bool {
+        url.isFileURL && !url.hasDirectoryPath && modelExtensions.contains(url.pathExtension.lowercased())
     }
 
     private func makeWindow(_ viewport: Viewport) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1020, height: 680),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "STEPView"
+        window.title = "3Dview"
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 670, height: 440)
         window.collectionBehavior.insert(.fullScreenPrimary)
@@ -121,15 +129,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         toolbar.delegate = self
         window.toolbar = toolbar
 
-        let content = NSView()
-        let canvas = DropView(frame: .zero)
+        let content = DropView(frame: .zero)
+        let sidebar = makeSidebar()
+        let canvas = NSView()
         let footer = makeFooter()
-        for view in [canvas, footer] {
+        for view in [sidebar, canvas, footer] {
             view.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            canvas.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: footer.topAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 222),
+            canvas.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
             canvas.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             canvas.topAnchor.constraint(equalTo: content.topAnchor),
             canvas.bottomAnchor.constraint(equalTo: footer.topAnchor),
@@ -158,44 +171,140 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
             axis.heightAnchor.constraint(equalToConstant: 72),
             emptyState.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
             emptyState.centerYAnchor.constraint(equalTo: canvas.centerYAnchor, constant: -7),
+            emptyState.widthAnchor.constraint(lessThanOrEqualTo: canvas.widthAnchor, constant: -48),
             loadingState.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
             loadingState.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 16),
             loadingState.widthAnchor.constraint(lessThanOrEqualTo: canvas.widthAnchor, constant: -40)
         ])
-        canvas.installDropBorder()
-        canvas.onOpen = { [weak self] url in self?.requestOpen(url) }
+        content.installDropBorder()
+        content.onOpen = { [weak self] urls in self?.openFiles(urls) }
 
         window.contentView = content
         self.window = window
+        fileTable.reloadData()
+        syncFileSelection()
         updateControls()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
 
+    private func makeSidebar() -> NSView {
+        let sidebar = NSVisualEffectView()
+        sidebar.material = .sidebar
+        sidebar.blendingMode = .withinWindow
+
+        let title = NSTextField(labelWithString: "文件")
+        title.font = .systemFont(ofSize: 12, weight: .semibold)
+        title.textColor = .secondaryLabelColor
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("step-file"))
+        column.title = "模型文件"
+        fileTable.addTableColumn(column)
+        fileTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        fileTable.headerView = nil
+        fileTable.style = .sourceList
+        fileTable.backgroundColor = .clear
+        fileTable.rowHeight = 30
+        fileTable.allowsEmptySelection = false
+        fileTable.dataSource = self
+        fileTable.delegate = self
+        fileTable.setAccessibilityLabel("模型文件列表")
+
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.documentView = fileTable
+
+        let divider = NSBox()
+        divider.boxType = .separator
+        for view in [title, scroll, divider] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            sidebar.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            title.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 15),
+            title.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 17),
+            scroll.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: divider.leadingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+            divider.topAnchor.constraint(equalTo: sidebar.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
+            divider.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1)
+        ])
+        return sidebar
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { files.count }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let identifier = NSUserInterfaceItemIdentifier("STEPFileCell")
+        let cell: NSTableCellView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
+            cell = reused
+        } else {
+            cell = NSTableCellView()
+            cell.identifier = identifier
+            let icon = NSImageView(image: symbol("doc", description: "模型文件"))
+            icon.setAccessibilityElement(false)
+            let name = NSTextField(labelWithString: "")
+            name.lineBreakMode = .byTruncatingMiddle
+            name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            for view in [icon, name] {
+                view.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(view)
+            }
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+                icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 16),
+                icon.heightAnchor.constraint(equalToConstant: 16),
+                name.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 7),
+                name.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -6),
+                name.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+            cell.imageView = icon
+            cell.textField = name
+        }
+        let file = files[row]
+        cell.textField?.stringValue = file.lastPathComponent
+        cell.toolTip = file.path
+        return cell
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard files.indices.contains(fileTable.selectedRow) else { return }
+        selectFile(files[fileTable.selectedRow])
+    }
+
     private func makeEmptyState() {
-        let icon = NSImageView(image: symbol("cube", description: "STEP 模型")
+        let icon = NSImageView(image: symbol("cube", description: "三维模型")
             .withSymbolConfiguration(.init(pointSize: 37, weight: .light)) ?? NSImage())
         icon.contentTintColor = .controlAccentColor
         icon.setAccessibilityElement(false)
         icon.widthAnchor.constraint(equalToConstant: 48).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 48).isActive = true
 
-        let title = NSTextField(labelWithString: "打开 STEP 模型")
-        title.font = .systemFont(ofSize: 25, weight: .semibold)
-        let hint = NSTextField(labelWithString: "将 .step 或 .stp 文件拖到这里")
-        hint.font = .systemFont(ofSize: 13)
-        hint.textColor = .secondaryLabelColor
+        emptyTitle.font = .systemFont(ofSize: 25, weight: .semibold)
+        emptyHint.font = .systemFont(ofSize: 13)
+        emptyHint.textColor = .secondaryLabelColor
+        emptyHint.alignment = .center
+        emptyHint.maximumNumberOfLines = 2
+        emptyHint.lineBreakMode = .byTruncatingTail
         let open = NSButton(title: "选择文件…", target: self, action: #selector(chooseFile))
         open.bezelStyle = .rounded
         open.controlSize = .large
         open.keyEquivalent = "\r"
 
-        emptyState = NSStackView(views: [icon, title, hint, open])
+        emptyState = NSStackView(views: [icon, emptyTitle, emptyHint, open])
         emptyState.orientation = .vertical
         emptyState.alignment = .centerX
         emptyState.spacing = 9
         emptyState.setCustomSpacing(15, after: icon)
-        emptyState.setCustomSpacing(22, after: hint)
+        emptyState.setCustomSpacing(22, after: emptyHint)
+        emptyHint.widthAnchor.constraint(lessThanOrEqualTo: emptyState.widthAnchor).isActive = true
     }
 
     private func makeLoadingState() {
@@ -240,7 +349,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
 
         measurements.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         measurements.textColor = .secondaryLabelColor
-        measurements.toolTip = "模型整体范围，沿 X、Y、Z 轴，单位为毫米"
+        measurements.toolTip = "模型沿 X、Y、Z 轴的整体范围"
         for view in [rule, help, measurements] {
             view.translatesAutoresizingMaskIntoConstraints = false
             footer.addSubview(view)
@@ -261,64 +370,91 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     @objc private func chooseFile() {
         guard let window else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = stepTypes
-        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = Self.modelExtensions.compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.beginSheetModal(for: window) { [weak self] result in
-            if result == .OK, let url = panel.url { self?.requestOpen(url) }
+            if result == .OK { self?.openFiles(panel.urls) }
         }
     }
 
-    private func requestOpen(_ url: URL) {
-        pendingURL = url
+    private func openFiles(_ urls: [URL]) {
+        let requested = urls.filter(Self.isSupportedModel).map(\.standardizedFileURL)
+        guard let first = requested.first else { return }
+        var known = Set(files)
+        let added = requested.filter { known.insert($0).inserted }
+        files.append(contentsOf: added)
+        if window != nil, !added.isEmpty { fileTable.reloadData() }
+        selectFile(added.first ?? first, retryFailed: true)
+        if window != nil { syncFileSelection() }
+    }
+
+    private func syncFileSelection() {
+        guard let selectedFile, let row = files.firstIndex(of: selectedFile) else { return }
+        fileTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        fileTable.scrollRowToVisible(row)
+    }
+
+    private func selectFile(_ url: URL, retryFailed: Bool = false) {
+        guard url != selectedFile || (retryFailed && loadError != nil) else { return }
+        selectedFile = url
+        hasModel = false
+        loadError = nil
+        renderNotice = nil
+        measurements.stringValue = ""
+        viewport?.clear()
+        updateControls()
         startReading()
     }
 
     private func startReading() {
-        guard !isLoading, let url = pendingURL, let viewport, let device = viewport.device else { return }
-        pendingURL = nil
-        isLoading = true
-        loadingLabel.stringValue = "正在打开 \(url.lastPathComponent)"
-        loadingState.isHidden = false
-        emptyState.isHidden = true
-        spinner.startAnimation(nil)
+        guard !isReading, !hasModel, loadError == nil, let url = selectedFile,
+              let viewport, let device = viewport.device else { return }
+        isReading = true
         Task {
             let result: Result<RenderMesh, any Error>
             do { result = .success(try await RenderMesh.load(url, device: device)) }
             catch { result = .failure(error) }
-            isLoading = false
-            if pendingURL != nil {
+            isReading = false
+            guard selectedFile == url else {
                 startReading()
                 return
             }
-            spinner.stopAnimation(nil)
-            loadingState.isHidden = true
             switch result {
             case .success(let mesh):
                 hasModel = true
-                window?.representedURL = url
-                window?.title = url.lastPathComponent
-                viewport.show(mesh)
+                renderNotice = mesh.notice
+                let planarDWG = url.pathExtension.lowercased() == "dwg" && mesh.halfExtents.z < 0.000001
+                viewport.show(mesh, from: planarDWG ? .top : .isometric)
                 let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
                 let d = mesh.dimensions
-                measurements.stringValue = "\(d.x.formatted(format)) × \(d.y.formatted(format)) × \(d.z.formatted(format)) mm"
+                measurements.stringValue = "\(d.x.formatted(format)) × \(d.y.formatted(format)) × \(d.z.formatted(format)) \(mesh.dimensionUnit)"
             case .failure(let error):
-                if let window {
-                    let alert = NSAlert(error: error)
-                    alert.messageText = "无法打开「\(url.lastPathComponent)」"
-                    alert.informativeText = error.localizedDescription
-                    alert.beginSheetModal(for: window, completionHandler: nil)
-                }
+                loadError = error.localizedDescription
             }
             updateControls()
         }
     }
 
     private func updateControls() {
+        window?.representedURL = selectedFile
+        window?.title = selectedFile?.lastPathComponent ?? "3Dview"
+        let isLoading = selectedFile != nil && !hasModel && loadError == nil
+        spinner.isHidden = !isLoading
+        if let selectedFile, isLoading {
+            loadingLabel.stringValue = "正在打开 \(selectedFile.lastPathComponent)"
+            spinner.startAnimation(nil)
+        } else {
+            loadingLabel.stringValue = renderNotice ?? ""
+            spinner.stopAnimation(nil)
+        }
+        loadingState.isHidden = !isLoading && renderNotice == nil
+        emptyTitle.stringValue = loadError == nil ? "打开三维模型" : "无法打开模型"
+        emptyHint.stringValue = loadError ?? "可一次拖入多个 STEP、GLB、DWG 等文件"
         axis.isHidden = !hasModel
         emptyState.isHidden = hasModel || isLoading
         fitButton?.isEnabled = hasModel
-        edgesButton?.isEnabled = hasModel
+        edgesButton?.isEnabled = viewport?.hasEdges == true
         viewsButton?.isEnabled = hasModel
     }
 
@@ -339,7 +475,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         switch item.action {
         case #selector(toggleEdges):
             item.state = viewport?.showsEdges == true ? .on : .off
-            return hasModel
+            return viewport?.hasEdges == true
         case #selector(fit), #selector(standardView):
             return hasModel
         default:
@@ -378,12 +514,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
             main.addItem(entry)
             return menu
         }
-        let app = add("STEPView")
-        app.addItem(withTitle: "关于 STEPView", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let app = add("3Dview")
+        app.addItem(withTitle: "关于 3Dview", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
-        app.addItem(withTitle: "隐藏 STEPView", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "隐藏 3Dview", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(.separator())
-        app.addItem(withTitle: "退出 STEPView", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        app.addItem(withTitle: "退出 3Dview", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 
         let file = add("文件")
         file.addItem(item("打开…", action: #selector(chooseFile), key: "o"))
@@ -426,7 +562,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         switch id {
         case openID:
             item.label = "打开"
-            item.toolTip = "打开 STEP 文件（⌘O）"
+            item.toolTip = "打开模型文件（⌘O）"
             item.image = symbol("folder", description: "打开文件")
             item.action = #selector(chooseFile)
         case fitID:
@@ -449,7 +585,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
 }
 
 @main
-enum STEPViewApp {
+enum ThreeDViewApp {
     @MainActor static func main() {
         let app = NSApplication.shared
         let delegate = AppController()

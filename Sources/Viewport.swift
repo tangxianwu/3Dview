@@ -39,15 +39,21 @@ struct ModelError: LocalizedError {
 }
 
 struct RenderMesh {
-    let vertices: any MTLBuffer
-    let indices: any MTLBuffer
+    let vertices: (any MTLBuffer)?
+    let indices: (any MTLBuffer)?
     let indexCount: Int
     let edges: (any MTLBuffer)?
     let edgeVertexCount: Int
+    var lines: (any MTLBuffer)? = nil
+    var lineVertexCount = 0
     let dimensions: SIMD3<Double>
     let halfExtents: SIMD3<Float>
+    let dimensionUnit: String
+    var notice: String? = nil
 
     @concurrent static func load(_ url: URL, device: any MTLDevice) async throws -> sending RenderMesh {
+        let type = url.pathExtension.lowercased()
+        if type == "dwg" { return try DWGImport.load(url, device: device) }
         var message = [CChar](repeating: 0, count: 512)
         let result = url.withUnsafeFileSystemRepresentation { path in
             path.flatMap { step_read($0, &message, message.count) }
@@ -81,7 +87,8 @@ struct RenderMesh {
             vertices: vertices, indices: indices, indexCount: geometry.indexCount,
             edges: edges, edgeVertexCount: geometry.edgeVertexCount,
             dimensions: SIMD3(geometry.width, geometry.depth, geometry.height),
-            halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z)
+            halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z),
+            dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm"
         )
     }
 }
@@ -109,6 +116,7 @@ final class Viewport: MTKView, MTKViewDelegate {
     var orientation: simd_quatf { rotation }
     var onCameraChange: (() -> Void)?
     var showsEdges = true { didSet { needsDisplay = true } }
+    var hasEdges: Bool { mesh?.edges != nil }
 
     init(device: any MTLDevice) throws {
         let samples = device.supportsTextureSampleCount(4) ? 4 : 1
@@ -171,9 +179,14 @@ final class Viewport: MTKView, MTKViewDelegate {
         updateBackground()
     }
 
-    func show(_ mesh: RenderMesh) {
+    func show(_ mesh: RenderMesh, from view: StandardView = .isometric) {
         self.mesh = mesh
-        setView(.isometric)
+        setView(view)
+    }
+
+    func clear() {
+        mesh = nil
+        needsDisplay = true
     }
 
     func setView(_ view: StandardView) {
@@ -217,18 +230,31 @@ final class Viewport: MTKView, MTKViewDelegate {
                 projection: SIMD4(1 / (halfHeight * aspect), 1 / halfHeight, 0, 0)
             )
             encoder.setVertexBytes(&camera, length: MemoryLayout<CameraUniforms>.stride, index: 1)
-            encoder.setFrontFacing(.counterClockwise)
-            encoder.setRenderPipelineState(surfacePipeline)
-            encoder.setDepthStencilState(surfaceDepth)
-            encoder.setVertexBuffer(mesh.vertices, offset: 0, index: 0)
-            encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount,
-                                          indexType: .uint32, indexBuffer: mesh.indices, indexBufferOffset: 0)
-            if showsEdges, let edges = mesh.edges {
+            if let vertices = mesh.vertices, let indices = mesh.indices {
+                encoder.setFrontFacing(.counterClockwise)
+                encoder.setRenderPipelineState(surfacePipeline)
+                encoder.setDepthStencilState(surfaceDepth)
+                encoder.setVertexBuffer(vertices, offset: 0, index: 0)
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount,
+                                              indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0)
+            }
+            if mesh.lines != nil || (showsEdges && mesh.edges != nil) {
                 encoder.setRenderPipelineState(edgePipeline)
                 encoder.setDepthStencilState(edgeDepth)
                 encoder.setDepthBias(-0.00008, slopeScale: 0, clamp: 0)
-                encoder.setVertexBuffer(edges, offset: 0, index: 0)
-                encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: mesh.edgeVertexCount)
+                if let lines = mesh.lines {
+                    let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                    var color: SIMD4<Float> = isDark ? SIMD4(0.55, 0.73, 0.92, 1) : SIMD4(0.046, 0.11, 0.19, 1)
+                    encoder.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                    encoder.setVertexBuffer(lines, offset: 0, index: 0)
+                    encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: mesh.lineVertexCount)
+                }
+                if showsEdges, let edges = mesh.edges {
+                    var color = SIMD4<Float>(0.034, 0.062, 0.098, 1)
+                    encoder.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+                    encoder.setVertexBuffer(edges, offset: 0, index: 0)
+                    encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: mesh.edgeVertexCount)
+                }
             }
         }
         encoder.endEncoding()

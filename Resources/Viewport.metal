@@ -57,6 +57,6 @@ vertex float4 edgeVertex(uint index [[vertex_id]],
     return position;
 }
 
-fragment half4 edgeFragment() {
-    return half4(0.034, 0.062, 0.098, 1);
+fragment half4 edgeFragment(constant float4 & color [[buffer(0)]]) {
+    return half4(color);
 }
