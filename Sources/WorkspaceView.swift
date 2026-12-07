@@ -79,6 +79,7 @@ struct MetalViewportRepresentable: NSViewRepresentable {
 private struct WindowConfigurator: NSViewRepresentable {
     let title: String
     let representedURL: URL?
+    let preferredAppearance: NSAppearance?
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -109,12 +110,41 @@ private struct WindowConfigurator: NSViewRepresentable {
         if window.isMovableByWindowBackground {
             window.isMovableByWindowBackground = false
         }
+        if window.appearance?.name != preferredAppearance?.name {
+            window.appearance = preferredAppearance
+        }
         if window.title != title {
             window.title = title
         }
         if window.representedURL != representedURL {
             window.representedURL = representedURL
         }
+    }
+}
+
+private extension ColorScheme {
+    var surfaceControlFill: Color {
+        Color.primary.opacity(self == .light ? 0.065 : 0.09)
+    }
+
+    var surfaceControlStroke: Color {
+        Color.primary.opacity(self == .light ? 0.07 : 0.06)
+    }
+
+    var panelShadowOpacity: Double {
+        self == .light ? 0.08 : 0.22
+    }
+
+    var panelShadowRadius: CGFloat {
+        self == .light ? 18 : 22
+    }
+
+    var panelShadowY: CGFloat {
+        self == .light ? 6 : 8
+    }
+
+    var disabledToolOpacity: Double {
+        self == .light ? 0.38 : 0.45
     }
 }
 
@@ -166,7 +196,8 @@ private struct WorkspaceContentView: View {
                 .background {
                     WindowConfigurator(
                         title: model.windowTitle,
-                        representedURL: model.selectedItem?.url
+                        representedURL: model.selectedItem?.url,
+                        preferredAppearance: model.backdropStyle.preferredNSAppearance
                     )
                 }
 
@@ -208,6 +239,7 @@ private struct WorkspaceContentView: View {
 
             LiquidGlassDropOverlay(isTargeted: isDropTargeted)
         }
+        .preferredColorScheme(model.backdropStyle.preferredColorScheme)
         .ignoresSafeArea(.container, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -276,6 +308,7 @@ private struct WorkspaceContentView: View {
 /// 顶部悬浮液态玻璃胶囊栏：安全避让左上角红黄绿交通灯，无任何黑底或硬边框。
 private struct FloatingTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: WorkspaceModel
 
     var body: some View {
@@ -371,7 +404,7 @@ private struct FloatingTopBar: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .disabled(!model.hasModel)
-                .opacity(model.hasModel ? 1 : 0.45)
+                .opacity(model.hasModel ? 1 : colorScheme.disabledToolOpacity)
                 .help("切换标准工程视图（⌘1–7）或参考几何")
                 .accessibilityLabel("切换标准工程视图")
 
@@ -385,7 +418,7 @@ private struct FloatingTopBar: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.hasModel)
-                .opacity(model.hasModel ? 1 : 0.45)
+                .opacity(model.hasModel ? 1 : colorScheme.disabledToolOpacity)
                 .help("适应窗口（⌘0）")
                 .accessibilityLabel("适应窗口")
 
@@ -406,7 +439,7 @@ private struct FloatingTopBar: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.hasEdges)
-                .opacity(model.hasEdges ? 1 : 0.45)
+                .opacity(model.hasEdges ? 1 : colorScheme.disabledToolOpacity)
                 .help(model.hasEdges ? "切换模型边线（⌘E）" : "当前模型不包含几何边线")
                 .accessibilityLabel(model.showsEdges ? "隐藏模型边线" : "显示模型边线")
 
@@ -428,7 +461,7 @@ private struct FloatingTopBar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(true)
-                    .opacity(0.45)
+                    .opacity(colorScheme.disabledToolOpacity)
                     .accessibilityLabel("共享当前模型文件")
                 }
 
@@ -465,6 +498,7 @@ private struct FloatingTopBar: View {
 
 /// 左侧悬浮大圆角液态玻璃文件面板。
 private struct FloatingSidebarGlassPanel: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: WorkspaceModel
     let undoManager: UndoManager?
 
@@ -482,7 +516,7 @@ private struct FloatingSidebarGlassPanel: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(.quaternary.opacity(0.6), in: Capsule())
+                    .background(colorScheme.surfaceControlFill, in: Capsule())
 
                 Spacer()
 
@@ -524,7 +558,14 @@ private struct FloatingSidebarGlassPanel: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 6.5)
-            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(colorScheme.surfaceControlFill)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(colorScheme.surfaceControlStroke, lineWidth: 0.6)
+                    }
+            }
             .padding(.horizontal, 12)
 
             Divider()
@@ -592,7 +633,11 @@ private struct FloatingSidebarGlassPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .adaptiveLiquidGlass(in: panelShape)
-        .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
+        .shadow(
+            color: .black.opacity(colorScheme.panelShadowOpacity),
+            radius: colorScheme.panelShadowRadius,
+            y: colorScheme.panelShadowY
+        )
     }
 }
 
@@ -728,6 +773,7 @@ private struct CenterViewportOverlay: View {
 /// 右侧悬浮大圆角液态玻璃检视器面板。
 private struct FloatingInspectorGlassPanel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: WorkspaceModel
 
     private let panelShape = RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -747,7 +793,7 @@ private struct FloatingInspectorGlassPanel: View {
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
-                        .background(.quaternary.opacity(0.65), in: Circle())
+                        .background(colorScheme.surfaceControlFill, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("隐藏模型检视器（⌥⌘I）")
@@ -781,7 +827,14 @@ private struct FloatingInspectorGlassPanel: View {
                                     .font(.system(size: 12, weight: .medium))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 6)
-                                    .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .background {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(colorScheme.surfaceControlFill)
+                                            .overlay {
+                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                    .strokeBorder(colorScheme.surfaceControlStroke, lineWidth: 0.6)
+                                            }
+                                    }
                                 }
                                 .buttonStyle(.plain)
                                 .padding(.top, 4)
@@ -856,7 +909,7 @@ private struct FloatingInspectorGlassPanel: View {
                                             .frame(maxWidth: .infinity)
                                             .padding(.vertical, 6)
                                             .background(
-                                                selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary.opacity(0.55)),
+                                                selected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(colorScheme.surfaceControlFill),
                                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                                             )
                                     }
@@ -871,7 +924,7 @@ private struct FloatingInspectorGlassPanel: View {
                                         .font(.system(size: 11.5, weight: .medium))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 6)
-                                        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                        .background(colorScheme.surfaceControlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .help("适应窗口（⌘0）")
@@ -912,7 +965,7 @@ private struct FloatingInspectorGlassPanel: View {
                                     .font(.system(size: 11.5, weight: .medium))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
-                                    .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .background(colorScheme.surfaceControlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .buttonStyle(.plain)
 
                                     Button("复制路径") {
@@ -921,7 +974,7 @@ private struct FloatingInspectorGlassPanel: View {
                                     .font(.system(size: 11.5, weight: .medium))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 5)
-                                    .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .background(colorScheme.surfaceControlFill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                     .buttonStyle(.plain)
                                 }
                                 .padding(.top, 2)
@@ -935,7 +988,11 @@ private struct FloatingInspectorGlassPanel: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .adaptiveLiquidGlass(in: panelShape)
-        .shadow(color: .black.opacity(0.16), radius: 22, y: 8)
+        .shadow(
+            color: .black.opacity(colorScheme.panelShadowOpacity),
+            radius: colorScheme.panelShadowRadius,
+            y: colorScheme.panelShadowY
+        )
     }
 
     @ViewBuilder

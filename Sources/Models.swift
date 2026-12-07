@@ -597,7 +597,7 @@ extension ViewportBackdropStyle {
             )
         case .galleryLight:
             LinearGradient(
-                colors: [Color(red: 0.96, green: 0.97, blue: 0.99), Color(red: 0.84, green: 0.88, blue: 0.93)],
+                colors: [Color(red: 0.88, green: 0.91, blue: 0.94), Color(red: 0.74, green: 0.78, blue: 0.84)],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -607,6 +607,22 @@ extension ViewportBackdropStyle {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .automatic: nil
+        case .studioDark, .slate: .dark
+        case .galleryLight: .light
+        }
+    }
+
+    var preferredNSAppearance: NSAppearance? {
+        switch self {
+        case .automatic: nil
+        case .studioDark, .slate: NSAppearance(named: .darkAqua)
+        case .galleryLight: NSAppearance(named: .aqua)
         }
     }
 }

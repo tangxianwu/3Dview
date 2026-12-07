@@ -11,6 +11,7 @@ enum AdaptiveGlassKind {
 struct AdaptiveLiquidGlassModifier<S: InsettableShape>: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
 
     let tint: Color?
     let interactive: Bool
@@ -38,12 +39,18 @@ struct AdaptiveLiquidGlassModifier<S: InsettableShape>: ViewModifier {
                 .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
         } else {
             let base: Glass = (kind == .clear ? .clear : .regular)
-            let configured = base.tint(tint).interactive(interactive)
+            let effectiveTint = tint ?? (colorScheme == .light ? Color.white.opacity(0.28) : nil)
+            let configured = base.tint(effectiveTint).interactive(interactive)
             content
                 .glassEffect(configured, in: shape)
                 .overlay {
                     if contrast == .increased {
                         shape.strokeBorder(Color.primary.opacity(0.45), lineWidth: 1)
+                    } else {
+                        shape.strokeBorder(
+                            colorScheme == .light ? Color.black.opacity(0.09) : Color.white.opacity(0.10),
+                            lineWidth: colorScheme == .light ? 0.6 : 0.5
+                        )
                     }
                 }
         }
@@ -386,6 +393,7 @@ struct LiquidGlassDimensionsBadge: View {
 
 /// 视口中央空状态或加载失败状态的液态玻璃舞台卡片。
 struct LiquidGlassEmptyStage: View {
+    @Environment(\.colorScheme) private var colorScheme
     let model: WorkspaceModel
 
     private var isError: Bool { model.loadError != nil }
@@ -421,7 +429,10 @@ struct LiquidGlassEmptyStage: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(.quaternary.opacity(0.55), in: Capsule())
+                            .background(
+                                Color.primary.opacity(colorScheme == .light ? 0.065 : 0.10),
+                                in: Capsule()
+                            )
                     }
                 }
             }
@@ -450,7 +461,11 @@ struct LiquidGlassEmptyStage: View {
         .padding(.horizontal, 34)
         .padding(.vertical, 30)
         .adaptiveLiquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: .black.opacity(0.14), radius: 26, y: 12)
+        .shadow(
+            color: .black.opacity(colorScheme == .light ? 0.08 : 0.22),
+            radius: colorScheme == .light ? 18 : 26,
+            y: colorScheme == .light ? 8 : 12
+        )
         .padding(24)
     }
 }

@@ -299,7 +299,7 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     private func updateClearColor() {
         clearColor = systemIsDark ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
-                                  : MTLClearColorMake(0.89, 0.92, 0.96, 1)
+                                  : MTLClearColorMake(0.66, 0.71, 0.78, 1)
         requestRedraw()
     }
 
@@ -320,36 +320,39 @@ final class Viewport: MTKView, MTKViewDelegate {
         var top: SIMD3<Float>
         var bottom: SIMD3<Float>
         var glow: SIMD3<Float>
-        var glowStrength: Float = reduceTrans ? 0.0 : 0.16
+        var glowStrength: Float = reduceTrans ? 0.0 : 0.20
         var vignetteStrength: Float = (reduceTrans || highContrast) ? 0.02 : 0.12
 
         switch backdropStyle {
         case .automatic:
             if useDark {
-                top = SIMD3(0.034, 0.046, 0.072)
-                bottom = SIMD3(0.018, 0.024, 0.038)
-                glow = SIMD3(0.16, 0.34, 0.56)
+                top = SIMD3(0.034, 0.046, 0.068)
+                bottom = SIMD3(0.018, 0.025, 0.038)
+                glow = SIMD3(0.10, 0.20, 0.34)
             } else {
-                top = SIMD3(0.92, 0.94, 0.97)
-                bottom = SIMD3(0.82, 0.86, 0.92)
-                glow = SIMD3(1.0, 1.0, 1.0)
-                glowStrength = reduceTrans ? 0.0 : 0.14
-                vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.06
+                top = SIMD3(0.73, 0.78, 0.84)
+                bottom = SIMD3(0.55, 0.61, 0.69)
+                glow = SIMD3(0.20, 0.22, 0.25)
+                glowStrength = reduceTrans ? 0.0 : 0.20
+                vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.08
             }
         case .studioDark:
-            top = SIMD3(0.025, 0.030, 0.044)
-            bottom = SIMD3(0.011, 0.014, 0.022)
-            glow = SIMD3(0.18, 0.28, 0.45)
+            top = SIMD3(0.025, 0.034, 0.052)
+            bottom = SIMD3(0.011, 0.015, 0.024)
+            glow = SIMD3(0.06, 0.10, 0.16)
+            glowStrength = reduceTrans ? 0.0 : 0.26
+            vignetteStrength = (reduceTrans || highContrast) ? 0.02 : 0.14
         case .galleryLight:
-            top = SIMD3(0.94, 0.95, 0.97)
-            bottom = SIMD3(0.84, 0.88, 0.93)
-            glow = SIMD3(1.0, 0.99, 0.97)
-            glowStrength = reduceTrans ? 0.0 : 0.15
-            vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.05
+            top = SIMD3(0.73, 0.78, 0.84)
+            bottom = SIMD3(0.55, 0.61, 0.69)
+            glow = SIMD3(0.20, 0.22, 0.25)
+            glowStrength = reduceTrans ? 0.0 : 0.20
+            vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.08
         case .slate:
-            top = SIMD3(0.055, 0.082, 0.118)
-            bottom = SIMD3(0.028, 0.042, 0.064)
-            glow = SIMD3(0.24, 0.42, 0.62)
+            top = SIMD3(0.066, 0.098, 0.142)
+            bottom = SIMD3(0.034, 0.052, 0.080)
+            glow = SIMD3(0.12, 0.22, 0.34)
+            glowStrength = reduceTrans ? 0.0 : 0.22
         }
 
         if reduceTrans {
