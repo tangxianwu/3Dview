@@ -57,6 +57,7 @@ struct MetalViewportRepresentable: NSViewRepresentable {
         }
         syncState(to: viewport)
         bridge.attach(viewport: viewport)
+        viewport.requestRedraw()
         return viewport
     }
 
@@ -96,12 +97,24 @@ private struct WindowConfigurator: NSViewRepresentable {
     @MainActor
     private func apply(to window: NSWindow?) {
         guard let window else { return }
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.styleMask.insert(.fullSizeContentView)
-        window.isMovableByWindowBackground = false
-        window.title = title
-        window.representedURL = representedURL
+        if !window.titlebarAppearsTransparent {
+            window.titlebarAppearsTransparent = true
+        }
+        if window.titleVisibility != .hidden {
+            window.titleVisibility = .hidden
+        }
+        if !window.styleMask.contains(.fullSizeContentView) {
+            window.styleMask.insert(.fullSizeContentView)
+        }
+        if window.isMovableByWindowBackground {
+            window.isMovableByWindowBackground = false
+        }
+        if window.title != title {
+            window.title = title
+        }
+        if window.representedURL != representedURL {
+            window.representedURL = representedURL
+        }
     }
 }
 
@@ -148,6 +161,7 @@ private struct WorkspaceContentView: View {
     var body: some View {
         ZStack {
             MetalViewportRepresentable(model: model)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
                 .background {
                     WindowConfigurator(
@@ -777,7 +791,7 @@ private struct FloatingInspectorGlassPanel: View {
 
                     inspectorSection("显示与环境") {
                         VStack(spacing: 9) {
-                            Toggle("显示模型边线", isOn: Binding(
+                            inspectorToggleRow("显示模型边线", isOn: Binding(
                                 get: { model.showsEdges },
                                 set: { newValue in
                                     if newValue != model.showsEdges {
@@ -785,11 +799,9 @@ private struct FloatingInspectorGlassPanel: View {
                                     }
                                 }
                             ))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
                             .disabled(!model.hasEdges)
 
-                            Toggle("参考几何", isOn: Binding(
+                            inspectorToggleRow("参考几何", isOn: Binding(
                                 get: { model.showsReferenceGeometry },
                                 set: { newValue in
                                     if newValue != model.showsReferenceGeometry {
@@ -797,13 +809,9 @@ private struct FloatingInspectorGlassPanel: View {
                                     }
                                 }
                             ))
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
                             .disabled(!model.hasReferenceGeometry)
 
-                            Toggle("相机平滑过渡", isOn: $model.enableCameraAnimations)
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
+                            inspectorToggleRow("相机平滑过渡", isOn: $model.enableCameraAnimations)
 
                             HStack(spacing: 10) {
                                 ForEach(ViewportBackdropStyle.allCases) { style in
@@ -949,6 +957,18 @@ private struct FloatingInspectorGlassPanel: View {
             Text(value)
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .monospacedDigit()
+        }
+    }
+
+    private func inspectorToggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 12.5))
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
         }
     }
 }

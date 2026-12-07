@@ -212,6 +212,8 @@ final class Viewport: MTKView, MTKViewDelegate {
     private var rightDownPoint: NSPoint?
     private var didRightDrag = false
     private var needsInitialFit = false
+    private var redrawScheduled = false
+    private var drawRetryCount = 0
     private var activeTransition: CameraTransition?
 
     var orientation: simd_quatf { rotation }
@@ -219,11 +221,11 @@ final class Viewport: MTKView, MTKViewDelegate {
     var onManualOrbit: (() -> Void)?
     var onContextMenuRequest: ((NSEvent, NSView) -> NSMenu?)?
 
-    var showsEdges = true { didSet { needsDisplay = true } }
-    var backdropStyle: ViewportBackdropStyle = .automatic { didSet { needsDisplay = true } }
+    var showsEdges = true { didSet { requestRedraw() } }
+    var backdropStyle: ViewportBackdropStyle = .automatic { didSet { requestRedraw() } }
     var prefersReducedMotion = false
-    var prefersReducedTransparency = false { didSet { needsDisplay = true } }
-    var prefersIncreasedContrast = false { didSet { needsDisplay = true } }
+    var prefersReducedTransparency = false { didSet { requestRedraw() } }
+    var prefersIncreasedContrast = false { didSet { requestRedraw() } }
     var hasEdges: Bool { mesh?.edges != nil }
 
     init(device: any MTLDevice) throws {
@@ -273,12 +275,15 @@ final class Viewport: MTKView, MTKViewDelegate {
         self.edgeDepth = edgeDepth
 
         super.init(frame: .zero, device: device)
+        wantsLayer = true
+        autoresizingMask = [.width, .height]
         delegate = self
         colorPixelFormat = format
         depthStencilPixelFormat = .depth32Float
         sampleCount = samples
         clearDepth = 1
         framebufferOnly = true
+        (layer as? CAMetalLayer)?.isOpaque = true
         isPaused = true
         enableSetNeedsDisplay = true
         setAccessibilityLabel("三维模型视口")
@@ -295,7 +300,7 @@ final class Viewport: MTKView, MTKViewDelegate {
     private func updateClearColor() {
         clearColor = systemIsDark ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
                                   : MTLClearColorMake(0.89, 0.92, 0.96, 1)
-        needsDisplay = true
+        requestRedraw()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -380,7 +385,7 @@ final class Viewport: MTKView, MTKViewDelegate {
         cancelCameraAnimation()
         needsInitialFit = false
         mesh = nil
-        needsDisplay = true
+        requestRedraw()
     }
 
     func setView(_ view: StandardView, animated: Bool = true) {
@@ -473,22 +478,64 @@ final class Viewport: MTKView, MTKViewDelegate {
             activeTransition = nil
             isPaused = true
             onCameraChange?()
+            requestRedraw()
+        }
+    }
+
+    func requestRedraw() {
+        needsDisplay = true
+        layer?.setNeedsDisplay()
+        guard isPaused, !redrawScheduled else { return }
+        redrawScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.redrawScheduled = false
+            guard self.isPaused,
+                  self.window != nil,
+                  self.bounds.width >= 2,
+                  self.bounds.height >= 2 else { return }
+            self.draw()
         }
     }
 
     private func changed() {
-        needsDisplay = true
+        requestRedraw()
         onCameraChange?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        let observedNames: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didExposeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+            NSWindow.didChangeScreenNotification
+        ]
+        for name in observedNames {
+            center.removeObserver(self, name: name, object: nil)
+        }
+        if let window {
+            for name in observedNames {
+                center.addObserver(self, selector: #selector(handleWindowRedrawNotification(_:)), name: name, object: window)
+            }
+            requestRedraw()
+        }
+    }
+
+    @objc private func handleWindowRedrawNotification(_ notification: Notification) {
+        requestRedraw()
     }
 
     override func layout() {
         super.layout()
         applyInitialFitIfReady()
+        requestRedraw()
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         applyInitialFitIfReady()
-        needsDisplay = true
+        requestRedraw()
     }
 
     private func applyInitialFitIfReady() {
@@ -502,7 +549,16 @@ final class Viewport: MTKView, MTKViewDelegate {
         guard let descriptor = currentRenderPassDescriptor,
               let drawable = currentDrawable,
               let command = queue.makeCommandBuffer(),
-              let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else { return }
+              let encoder = command.makeRenderCommandEncoder(descriptor: descriptor) else {
+            if window != nil, bounds.width >= 2, bounds.height >= 2, drawRetryCount < 8 {
+                drawRetryCount += 1
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.requestRedraw()
+                }
+            }
+            return
+        }
+        drawRetryCount = 0
 
         var bgUniforms = currentBackgroundUniforms()
         encoder.setRenderPipelineState(backgroundPipeline)

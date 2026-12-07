@@ -137,10 +137,12 @@ struct LiquidGlassViewDock: View {
                     .contentTransition(.symbolEffect(.replace))
                 Text(model.activeStandardView?.rawValue ?? "自由视角")
                     .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.secondary)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
             .contentShape(Capsule())
@@ -168,7 +170,9 @@ struct LiquidGlassViewDock: View {
                             .font(.system(size: 11.5, weight: .semibold))
                         Text(view.shortTitle)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
@@ -256,7 +260,9 @@ struct LiquidGlassViewDock: View {
                             .contentTransition(.symbolEffect(.replace))
                         Text("参考几何")
                             .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(model.showsReferenceGeometry ? Color.accentColor : Color.primary)
                     .padding(.horizontal, 11)
                     .padding(.vertical, 7)
@@ -361,6 +367,7 @@ struct LiquidGlassDimensionsBadge: View {
                     .monospacedDigit()
                     .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6.5)
                 .contentShape(Capsule())

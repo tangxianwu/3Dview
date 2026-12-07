@@ -57,6 +57,7 @@ struct ThreeDViewApp: App {
         .defaultSize(width: 1240, height: 760)
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.disabled)
+        .handlesExternalEvents(matching: Set<String>())
         .commands {
             AppCommands(activeModel: activeModel, undoManager: undoManager)
         }
