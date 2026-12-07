@@ -75,7 +75,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     private var measurements = NSTextField(labelWithString: "")
     private var fitButton: NSToolbarItem?
     private var edgesButton: NSToolbarItem?
-    private var viewsButton: NSToolbarItem?
+    private var viewsButton: NSPopUpButton?
 
     private var files: [URL] = []
     private var selectedFile: URL?
@@ -83,6 +83,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     private var hasModel = false
     private var loadError: String?
     private var renderNotice: String?
+    private var hasReferenceGeometry = false
+    private var showsReferenceGeometry = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installMenu()
@@ -398,7 +400,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     private func selectFile(_ url: URL, retryFailed: Bool = false) {
         guard url != selectedFile || (retryFailed && loadError != nil) else { return }
         selectedFile = url
+        showsReferenceGeometry = false
+        reloadSelectedFile()
+    }
+
+    private func reloadSelectedFile() {
         hasModel = false
+        hasReferenceGeometry = false
         loadError = nil
         renderNotice = nil
         measurements.stringValue = ""
@@ -411,12 +419,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         guard !isReading, !hasModel, loadError == nil, let url = selectedFile,
               let viewport, let device = viewport.device else { return }
         isReading = true
+        let showReferences = showsReferenceGeometry
         Task {
             let result: Result<RenderMesh, any Error>
-            do { result = .success(try await RenderMesh.load(url, device: device)) }
-            catch { result = .failure(error) }
+            do {
+                result = .success(try await RenderMesh.load(url, device: device, showReferences: showReferences))
+            } catch {
+                result = .failure(error)
+            }
             isReading = false
-            guard selectedFile == url else {
+            guard selectedFile == url, showsReferenceGeometry == showReferences else {
                 startReading()
                 return
             }
@@ -424,6 +436,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
             case .success(let mesh):
                 hasModel = true
                 renderNotice = mesh.notice
+                hasReferenceGeometry = mesh.hasReferenceGeometry
                 let planarDWG = url.pathExtension.lowercased() == "dwg" && mesh.halfExtents.z < 0.000001
                 viewport.show(mesh, from: planarDWG ? .top : .isometric)
                 let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
@@ -466,6 +479,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         edgesButton?.image = edgeIcon()
     }
 
+    @objc private func toggleReferenceGeometry() {
+        guard hasReferenceGeometry else { return }
+        showsReferenceGeometry.toggle()
+        reloadSelectedFile()
+    }
+
     @objc private func standardView(_ item: NSMenuItem) {
         guard let view = item.representedObject as? StandardView else { return }
         viewport?.setView(view)
@@ -476,6 +495,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         case #selector(toggleEdges):
             item.state = viewport?.showsEdges == true ? .on : .off
             return viewport?.hasEdges == true
+        case #selector(toggleReferenceGeometry):
+            item.state = showsReferenceGeometry ? .on : .off
+            return hasReferenceGeometry
         case #selector(fit), #selector(standardView):
             return hasModel
         default:
@@ -528,6 +550,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
         let view = add("视图")
         view.addItem(item("适应窗口", action: #selector(fit), key: "0"))
         view.addItem(item("显示模型边线", action: #selector(toggleEdges), key: "e"))
+        view.addItem(item("显示参考几何", action: #selector(toggleReferenceGeometry)))
         view.addItem(.separator())
         addStandardViews(to: view)
         view.addItem(.separator())
@@ -547,15 +570,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSToolbarDelegate, N
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if id == viewID {
-            let item = NSMenuToolbarItem(itemIdentifier: id)
-            item.label = "标准视图"
-            item.toolTip = "切换标准视图（⌘1–7）"
-            item.image = symbol("cube", description: "标准视图")
-            let menu = NSMenu(title: "标准视图")
+            let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+            popup.bezelStyle = .rounded
+            popup.setAccessibilityLabel("视图")
+            popup.toolTip = "切换标准视图（⌘1–7）或显示参考几何"
+
+            let menu = NSMenu(title: "视图")
+            menu.addItem(withTitle: "视图", action: nil, keyEquivalent: "")
             addStandardViews(to: menu)
-            item.menu = menu
-            viewsButton = item
-            return item
+            menu.addItem(.separator())
+            menu.addItem(item("显示参考几何", action: #selector(toggleReferenceGeometry)))
+            popup.menu = menu
+            popup.sizeToFit()
+
+            let toolbarItem = NSToolbarItem(itemIdentifier: id)
+            toolbarItem.label = "视图"
+            toolbarItem.view = popup
+            viewsButton = popup
+            return toolbarItem
         }
         let item = NSToolbarItem(itemIdentifier: id)
         item.target = self

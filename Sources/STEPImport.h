@@ -1,5 +1,6 @@
 #ifndef STEPImport_h
 #define STEPImport_h
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,11 +19,12 @@ typedef struct {
     size_t edgeVertexCount;
     double width, depth, height;
     STEPPoint halfExtents;
+    bool hasReferenceGeometry;
 } STEPGeometry;
 
 typedef struct STEPModel STEPModel;
 
-STEPModel *step_read(const char *path, char *error, size_t errorCapacity);
+STEPModel *step_read(const char *path, bool showReferences, char *error, size_t errorCapacity);
 STEPGeometry step_geometry(const STEPModel *model);
 void step_free(STEPModel *model);
 

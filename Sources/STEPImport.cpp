@@ -9,11 +9,13 @@
 #include <IGESCAFControl_Reader.hxx>
 #include <Poly.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
+#include <Resource_Unicode.hxx>
 #include <RWGltf_CafReader.hxx>
 #include <RWMesh_FaceIterator.hxx>
 #include <RWObj_CafReader.hxx>
 #include <RWStl.hxx>
 #include <STEPCAFControl_Reader.hxx>
+#include <TDataStd_Name.hxx>
 #include <TDocStd_Document.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_MapOfShape.hxx>
@@ -39,7 +41,9 @@ struct STEPModel {
     STEPGeometry geometry{};
 };
 
-static bool readDocument(const char *path, const Handle(TDocStd_Document)& document) {
+enum class ModelKind { step, polygonal, cad };
+
+static ModelKind readDocument(const char *path, const Handle(TDocStd_Document)& document) {
     const std::string filename(path);
     const auto suffix = filename.find_last_of('.');
     std::string type = suffix == std::string::npos ? "" : filename.substr(suffix + 1);
@@ -79,20 +83,73 @@ static bool readDocument(const char *path, const Handle(TDocStd_Document)& docum
         throw std::runtime_error("不支持此文件格式。");
     }
     if (!read) throw std::runtime_error("无法读取模型，文件可能已损坏或包含当前不支持的几何。");
-    return type == "gltf" || type == "glb" || type == "obj" || type == "stl";
+    if (type == "step" || type == "stp") return ModelKind::step;
+    if (type == "gltf" || type == "glb" || type == "obj" || type == "stl") return ModelKind::polygonal;
+    return ModelKind::cad;
 }
 
-static std::unique_ptr<STEPModel> readModel(const char *path) {
+static bool isReferenceName(const TCollection_ExtendedString& label) {
+    std::string name = TCollection_AsciiString(label).ToCString();
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+    for (const char* keyword : {"运动范围图", "动作范围图", "工作空间包络", "working envelope", "work envelope", "reach envelope"}) {
+        if (name.find(keyword) != std::string::npos) return true;
+    }
+    return false;
+}
+
+static bool isReferencePart(const TDF_Label& label) {
+    Handle(TDataStd_Name) attribute;
+    if (!label.FindAttribute(TDataStd_Name::GetID(), attribute)) return false;
+    const auto& name = attribute->Get();
+    if (isReferenceName(name)) return true;
+
+    // Older STEP exporters may store raw GBK bytes that are widened to Latin-1 by the STEP reader.
+    std::string bytes;
+    bytes.reserve(name.Length());
+    for (int i = 1; i <= name.Length(); ++i) {
+        const auto character = name.Value(i);
+        if (character > 0xff) return false;
+        bytes.push_back(static_cast<char>(character));
+    }
+    TCollection_ExtendedString decoded;
+    Resource_Unicode::ConvertGBToUnicode(bytes.c_str(), decoded);
+    return isReferenceName(decoded);
+}
+
+struct AssemblyPart {
+    XCAFPrs_DocumentNode node;
+    TopoDS_Shape shape;
+    bool reference;
+};
+
+static std::unique_ptr<STEPModel> readModel(const char *path, bool showReferences) {
     Handle(TDocStd_Document) document = new TDocStd_Document("BinXCAF");
     XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
-    const bool polygonal = readDocument(path, document);
-    auto shapeTool = XCAFDoc_DocumentTool::ShapeTool(document->Main());
-    TDF_LabelSequence roots;
-    shapeTool->GetFreeShapes(roots);
+    const auto kind = readDocument(path, document);
+
+    std::vector<AssemblyPart> parts;
+    bool hasReference = false;
+    bool hasBody = false;
+    for (XCAFPrs_DocumentExplorer explorer(document, XCAFPrs_DocumentExplorerFlags_OnlyLeafNodes);
+         explorer.More(); explorer.Next()) {
+        const auto &node = explorer.Current();
+        const auto shape = XCAFDoc_ShapeTool::GetShape(node.RefLabel);
+        if (shape.IsNull() || !node.Style.IsVisible() || !TopExp_Explorer(shape, TopAbs_FACE).More()) continue;
+        const bool reference = kind == ModelKind::step
+            && (isReferencePart(node.RefLabel) || isReferencePart(node.Label));
+        parts.push_back({node, shape, reference});
+        hasReference |= reference;
+        hasBody |= !reference;
+    }
+    const bool hasReferenceGeometry = hasReference && hasBody;
+    if (hasReferenceGeometry && !showReferences) {
+        parts.erase(std::remove_if(parts.begin(), parts.end(),
+                                   [](const AssemblyPart& part) { return part.reference; }), parts.end());
+    }
+
     Bnd_Box bounds;
-    for (int i = 1; i <= roots.Length(); ++i) {
-        const auto shape = XCAFDoc_ShapeTool::GetShape(roots.Value(i));
-        if (!shape.IsNull()) BRepBndLib::AddOptimal(shape, bounds, polygonal, false);
+    for (const auto& part : parts) {
+        BRepBndLib::AddOptimal(part.shape.Located(part.node.Location), bounds, kind == ModelKind::polygonal, false);
     }
     if (bounds.IsVoid() || bounds.IsOpen()) {
         throw std::runtime_error("无法确定模型范围。");
@@ -107,6 +164,7 @@ static std::unique_ptr<STEPModel> readModel(const char *path) {
     }
 
     auto model = std::make_unique<STEPModel>();
+    model->geometry.hasReferenceGeometry = hasReferenceGeometry;
     model->geometry.width = diagonal.X();
     model->geometry.depth = diagonal.Y();
     model->geometry.height = diagonal.Z();
@@ -122,11 +180,9 @@ static std::unique_ptr<STEPModel> readModel(const char *path) {
 
     TopTools_MapOfShape meshedParts;
     TopTools_MapOfShape renderedEdges;
-    for (XCAFPrs_DocumentExplorer part(document, XCAFPrs_DocumentExplorerFlags_OnlyLeafNodes);
-         part.More(); part.Next()) {
-        const auto &node = part.Current();
-        const auto shape = XCAFDoc_ShapeTool::GetShape(node.RefLabel);
-        if (shape.IsNull() || !node.Style.IsVisible()) continue;
+    for (const auto& part : parts) {
+        const auto& node = part.node;
+        const auto& shape = part.shape;
         if (meshedParts.Add(shape)) {
             BRepMesh_IncrementalMesh mesh(shape, radius * 0.0007, false, 0.25, true);
         }
@@ -183,9 +239,9 @@ static std::unique_ptr<STEPModel> readModel(const char *path) {
     return model;
 }
 
-STEPModel *step_read(const char *path, char *error, size_t errorCapacity) {
+STEPModel *step_read(const char *path, bool showReferences, char *error, size_t errorCapacity) {
     try {
-        return readModel(path).release();
+        return readModel(path, showReferences).release();
     } catch (const Standard_Failure &) {
         std::snprintf(error, errorCapacity, "%s", "无法解析或生成模型曲面。");
     } catch (const std::bad_alloc &) {

@@ -50,13 +50,15 @@ struct RenderMesh {
     let halfExtents: SIMD3<Float>
     let dimensionUnit: String
     var notice: String? = nil
+    var hasReferenceGeometry = false
 
-    @concurrent static func load(_ url: URL, device: any MTLDevice) async throws -> sending RenderMesh {
+    @concurrent static func load(_ url: URL, device: any MTLDevice,
+                                 showReferences: Bool = false) async throws -> sending RenderMesh {
         let type = url.pathExtension.lowercased()
         if type == "dwg" { return try DWGImport.load(url, device: device) }
         var message = [CChar](repeating: 0, count: 512)
         let result = url.withUnsafeFileSystemRepresentation { path in
-            path.flatMap { step_read($0, &message, message.count) }
+            path.flatMap { step_read($0, showReferences, &message, message.count) }
         }
         guard let result else {
             let description = message.withUnsafeBufferPointer { buffer in
@@ -88,7 +90,9 @@ struct RenderMesh {
             edges: edges, edgeVertexCount: geometry.edgeVertexCount,
             dimensions: SIMD3(geometry.width, geometry.depth, geometry.height),
             halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z),
-            dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm"
+            dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm",
+            notice: geometry.hasReferenceGeometry && !showReferences ? "已隐藏运动范围参考几何，可在顶栏「视图」菜单中显示。" : nil,
+            hasReferenceGeometry: geometry.hasReferenceGeometry
         )
     }
 }
