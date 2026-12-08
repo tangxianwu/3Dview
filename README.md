@@ -41,3 +41,7 @@ open build/3Dview.app
 ```
 
 构建脚本校验并封装 Open CASCADE 和 LibreDWG，生成 arm64 应用并进行本地签名。界面采用 SwiftUI（macOS 26 Liquid Glass）与 AppKit 混合架构，三维视口使用 Metal。第三方许可随应用存放在 `Contents/Resources/Licenses`。
+
+## 更新日志
+
+各版本的详细更新记录见 [CHANGELOG.md](CHANGELOG.md)，历史版本安装包可前往 [GitHub Releases](https://github.com/tangxianwu/3Dview/releases) 下载。
