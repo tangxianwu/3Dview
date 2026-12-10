@@ -21,6 +21,9 @@
 #include <TopTools_MapOfShape.hxx>
 #include <TopoDS.hxx>
 #include <XCAFDoc_DocumentTool.hxx>
+#include <XCAFDoc_DimTolTool.hxx>
+#include <XCAFDoc_Dimension.hxx>
+#include <XCAFDimTolObjects_DimensionObject.hxx>
 #include <XCAFDoc_ShapeTool.hxx>
 #include <XCAFDoc_VisMaterial.hxx>
 #include <XCAFPrs_DocumentExplorer.hxx>
@@ -38,6 +41,7 @@ struct STEPModel {
     std::vector<STEPVertex> vertices;
     std::vector<uint32_t> indices;
     std::vector<STEPPoint> edges;
+    std::vector<STEPDimension> dimensions;
     STEPGeometry geometry{};
 };
 
@@ -51,6 +55,7 @@ static ModelKind readDocument(const char *path, const Handle(TDocStd_Document)& 
     bool read = false;
     if (type == "step" || type == "stp") {
         STEPCAFControl_Reader reader;
+        reader.SetGDTMode(true);
         read = reader.ReadFile(path) == IFSelect_RetDone && reader.Transfer(document);
     } else if (type == "iges" || type == "igs") {
         IGESCAFControl_Reader reader;
@@ -122,6 +127,32 @@ struct AssemblyPart {
     bool reference;
 };
 
+static STEPDimensionKind dimensionKind(XCAFDimTolObjects_DimensionType type) {
+    switch (type) {
+        case XCAFDimTolObjects_DimensionType_Location_Angular:
+        case XCAFDimTolObjects_DimensionType_Size_Angular:
+            return STEPDimensionAngle;
+        case XCAFDimTolObjects_DimensionType_Size_Diameter:
+        case XCAFDimTolObjects_DimensionType_Size_SphericalDiameter:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalMinorDiameter:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalMajorDiameter:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalHighMajorDiameter:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalLowMajorDiameter:
+            return STEPDimensionDiameter;
+        case XCAFDimTolObjects_DimensionType_Size_Radius:
+        case XCAFDimTolObjects_DimensionType_Size_SphericalRadius:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalMinorRadius:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalMajorRadius:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalHighMajorRadius:
+        case XCAFDimTolObjects_DimensionType_Size_ToroidalLowMajorRadius:
+            return STEPDimensionRadius;
+        case XCAFDimTolObjects_DimensionType_Size_Thickness:
+            return STEPDimensionThickness;
+        default:
+            return STEPDimensionLength;
+    }
+}
+
 static std::unique_ptr<STEPModel> readModel(const char *path, bool showReferences) {
     Handle(TDocStd_Document) document = new TDocStd_Document("BinXCAF");
     XCAFDoc_DocumentTool::SetLengthUnit(document, 0.001);
@@ -178,12 +209,43 @@ static std::unique_ptr<STEPModel> readModel(const char *path, bool showReference
         return {float(p.X()), float(p.Y()), float(p.Z())};
     };
 
+    if (kind == ModelKind::step) {
+        TDF_LabelSequence labels;
+        XCAFDoc_DocumentTool::DimTolTool(document->Main())->GetDimensionLabels(labels);
+        for (const auto& label : labels) {
+            Handle(XCAFDoc_Dimension) dimension;
+            if (!label.FindAttribute(XCAFDoc_Dimension::GetID(), dimension)) continue;
+            const auto object = dimension->GetObject();
+            if (object.IsNull() || object->GetValues().IsNull()) continue;
+            const auto type = object->GetType();
+            if (type == XCAFDimTolObjects_DimensionType_CommonLabel ||
+                type == XCAFDimTolObjects_DimensionType_DimensionPresentation) continue;
+            STEPDimension item{};
+            item.kind = dimensionKind(type);
+            item.value = object->GetValue();
+            item.hasRange = object->IsDimWithRange();
+            item.hasTolerance = object->IsDimWithPlusMinusTolerance();
+            if (item.hasRange) {
+                item.lower = object->GetLowerBound();
+                item.upper = object->GetUpperBound();
+            } else if (item.hasTolerance) {
+                item.lower = object->GetLowerTolValue();
+                item.upper = object->GetUpperTolValue();
+            }
+            item.hasAnchor = object->HasTextPoint();
+            if (item.hasAnchor) item.anchor = normalize(object->GetPointTextAttach());
+            if (std::isfinite(item.value) && std::isfinite(item.lower) && std::isfinite(item.upper)) {
+                model->dimensions.push_back(item);
+            }
+        }
+    }
+
     TopTools_MapOfShape meshedParts;
     TopTools_MapOfShape renderedEdges;
     for (const auto& part : parts) {
         const auto& node = part.node;
         const auto& shape = part.shape;
-        if (meshedParts.Add(shape)) {
+        if (kind != ModelKind::polygonal && meshedParts.Add(shape)) {
             BRepMesh_IncrementalMesh mesh(shape, radius * 0.0007, false, 0.25, true);
         }
         for (RWMesh_FaceIterator face(node.RefLabel, node.Location, true, node.Style);
@@ -230,6 +292,8 @@ static std::unique_ptr<STEPModel> readModel(const char *path, bool showReference
     if (model->indices.empty()) {
         throw std::runtime_error("文件中没有可显示的曲面、实体或网格。");
     }
+    model->geometry.dimensions = model->dimensions.data();
+    model->geometry.dimensionCount = model->dimensions.size();
     model->geometry.vertices = model->vertices.data();
     model->geometry.vertexCount = model->vertices.size();
     model->geometry.indices = model->indices.data();

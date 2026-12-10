@@ -1,0 +1,102 @@
+import AppKit
+import Metal
+import simd
+
+@main
+@MainActor
+enum MeasurementChecks {
+    static func waitForLoad(_ model: WorkspaceModel) async {
+        for _ in 0..<1000 {
+            if model.hasModel || model.loadError != nil { return }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        preconditionFailure("Timed out loading model")
+    }
+
+    static func click(_ point: NSPoint, in viewport: Viewport, window: NSWindow) {
+        let location = viewport.convert(point, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
+                                           timestamp: 0, windowNumber: window.windowNumber,
+                                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            if type == .leftMouseDown { viewport.mouseDown(with: event) }
+            else { viewport.mouseUp(with: event) }
+        }
+    }
+
+    static func main() async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let urls = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0).standardizedFileURL }
+        let step = urls[0], obj = urls[1]
+        let viewport = try Viewport(device: MTLCreateSystemDefaultDevice()!)
+        let frame = NSRect(x: 0, y: 0, width: 820, height: 520)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+        viewport.frame = frame
+        window.contentView = viewport
+
+        let model = WorkspaceModel()
+        model.viewportBridge.attach(viewport: viewport)
+        model.openFiles([step, obj])
+        await waitForLoad(model)
+        precondition(model.hasModel, model.loadError ?? "STEP load failed")
+        precondition(model.importedDimensions.count == 1)
+        let thickness = model.importedDimensions[0].text
+        precondition(thickness.hasPrefix("厚度 20 ") && thickness.contains("mm"), thickness)
+        precondition(thickness.contains("+0.2") && thickness.contains("−0.1"), thickness)
+        precondition(model.dimensionX == 20 && model.dimensionY == 30 && model.dimensionZ == 40)
+        print("PASS STEP PMI: \(thickness) and XYZ 20 × 30 × 40 mm")
+
+        viewport.setView(.top, animated: false)
+        viewport.showsDimensions = true
+        viewport.isMeasuring = true
+        let unit = Float(2 / simd_length(SIMD3<Double>(20, 30, 40)))
+        let left = viewport.projectMeasurementPoint(SIMD3(-5, 0, 20) * unit)
+        let right = viewport.projectMeasurementPoint(SIMD3(5, 0, 20) * unit)
+        precondition(viewport.pickMeasurementPoint(at: NSPoint(x: -50, y: -50)) == nil)
+        click(left, in: viewport, window: window)
+        precondition(viewport.measurementDistance == nil)
+        click(right, in: viewport, window: window)
+        let distance = viewport.measurementDistance ?? -1
+        precondition(abs(distance - 10) < 0.001, "Unexpected distance \(distance)")
+        click(left, in: viewport, window: window)
+        precondition(viewport.measurementDistance == nil, "Third point starts a new distance")
+        print("PASS interactive point picking: \(distance) mm")
+
+        model.selectFile(obj)
+        await waitForLoad(model)
+        precondition(model.hasModel && model.dimensionUnit == "文件单位")
+        let moved = step.appendingPathExtension("moved")
+        try FileManager.default.moveItem(at: step, to: moved)
+        defer { try? FileManager.default.moveItem(at: moved, to: step) }
+
+        model.selectFile(step)
+        precondition(model.hasModel && model.importedDimensions.count == 1, "Expected cached STEP without file IO")
+        model.selectFile(obj)
+        precondition(model.hasModel && model.importedDimensions.isEmpty, "Expected cached OBJ")
+        model.selectFile(step)
+        model.reloadSelectedFile()
+        await waitForLoad(model)
+        precondition(!model.hasModel && model.loadError != nil, "Explicit reload should access file")
+        print("PASS instant switching, cache metadata and explicit reload")
+
+        if urls.count > 2 {
+            let robot = urls[2]
+            let startRead = DispatchTime.now().uptimeNanoseconds
+            model.openFiles([robot])
+            await waitForLoad(model)
+            let cold = Double(DispatchTime.now().uptimeNanoseconds - startRead) / 1_000_000
+            precondition(model.hasModel, model.loadError ?? "Benchmark model did not load")
+            var samples: [Double] = []
+            for _ in 0..<30 {
+                model.selectFile(obj)
+                let start = DispatchTime.now().uptimeNanoseconds
+                model.selectFile(robot)
+                samples.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+                precondition(model.hasModel)
+            }
+            let median = samples.sorted()[samples.count / 2]
+            print("BENCH workspace first selection \(cold) ms, cached median \(median) ms, ratio \(cold / median)x")
+        }
+        _ = window
+    }
+}

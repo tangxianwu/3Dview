@@ -211,7 +211,6 @@ private struct AppCommands: Commands {
 private struct SettingsView: View {
     @AppStorage(AppPreferenceKey.defaultShowsEdges) private var defaultShowsEdges = true
     @AppStorage(AppPreferenceKey.defaultShowReferences) private var defaultShowReferences = false
-    @AppStorage(AppPreferenceKey.defaultBackdropStyle) private var defaultBackdropStyleRaw = ViewportBackdropStyle.automatic.rawValue
     @AppStorage(AppPreferenceKey.enableCameraAnimations) private var enableCameraAnimations = true
 
     var body: some View {
@@ -220,12 +219,6 @@ private struct SettingsView: View {
                 Toggle("默认显示模型几何边线", isOn: $defaultShowsEdges)
                 Toggle("默认显示运动范围参考几何", isOn: $defaultShowReferences)
                 Toggle("开启视角切换平滑弹簧动效", isOn: $enableCameraAnimations)
-
-                Picker("默认影棚背景", selection: $defaultBackdropStyleRaw) {
-                    ForEach(ViewportBackdropStyle.allCases) { style in
-                        Text(style.displayName).tag(style.rawValue)
-                    }
-                }
             }
 
             Section("支持的三维格式") {

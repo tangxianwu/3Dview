@@ -73,37 +73,36 @@ enum StandardView: String, CaseIterable, Identifiable, Hashable, Sendable {
     }
 }
 
-/// 视口背景影棚主题风格，为液态玻璃悬浮控件提供丰富且柔和的光影基底。
-enum ViewportBackdropStyle: String, CaseIterable, Identifiable, Sendable {
-    case automatic
-    case studioDark
-    case galleryLight
-    case slate
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .automatic: "跟随系统"
-        case .studioDark: "深邃影棚"
-        case .galleryLight: "浅色展台"
-        case .slate: "工业灰蓝"
-        }
-    }
-
-    var symbolName: String {
-        switch self {
-        case .automatic: "circle.lefthalf.filled"
-        case .studioDark: "moon.stars"
-        case .galleryLight: "sun.max"
-        case .slate: "paintpalette"
-        }
-    }
-}
-
 struct ModelError: LocalizedError {
     let message: String
     var errorDescription: String? { message }
+}
+
+struct ImportedDimension {
+    let text: String
+    let anchor: SIMD3<Float>?
+
+    init(_ dimension: STEPDimension) {
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...6))
+        let prefix: String = switch dimension.kind {
+        case STEPDimensionDiameter: "⌀"
+        case STEPDimensionRadius: "R"
+        case STEPDimensionThickness: "厚度 "
+        default: ""
+        }
+        let unit = dimension.kind == STEPDimensionAngle ? "°" : " mm"
+        let nominal = dimension.value.formatted(format)
+        let value: String
+        if dimension.hasRange {
+            value = "\(dimension.lower.formatted(format))–\(dimension.upper.formatted(format))"
+        } else if dimension.hasTolerance {
+            value = "\(nominal) +\(abs(dimension.upper).formatted(format))/−\(abs(dimension.lower).formatted(format))"
+        } else {
+            value = nominal
+        }
+        text = prefix + value + unit
+        anchor = dimension.hasAnchor ? SIMD3(dimension.anchor.x, dimension.anchor.y, dimension.anchor.z) : nil
+    }
 }
 
 struct RenderMesh {
@@ -119,6 +118,7 @@ struct RenderMesh {
     let dimensionUnit: String
     var notice: String? = nil
     var hasReferenceGeometry = false
+    var importedDimensions: [ImportedDimension] = []
 
     var triangleCount: Int { indexCount / 3 }
     var edgeSegmentCount: Int { edgeVertexCount / 2 }
@@ -157,6 +157,8 @@ struct RenderMesh {
             else { throw ModelError(message: "图形内存不足，无法加载模型边线。") }
             edges = buffer
         }
+        let importedDimensions = UnsafeBufferPointer(start: geometry.dimensions, count: geometry.dimensionCount)
+            .map(ImportedDimension.init)
         return RenderMesh(
             vertices: vertices, indices: indices, indexCount: geometry.indexCount,
             edges: edges, edgeVertexCount: geometry.edgeVertexCount,
@@ -164,7 +166,7 @@ struct RenderMesh {
             halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z),
             dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm",
             notice: geometry.hasReferenceGeometry && !showReferences ? "已隐藏运动范围参考几何，可在视图控制中恢复显示。" : nil,
-            hasReferenceGeometry: geometry.hasReferenceGeometry
+            hasReferenceGeometry: geometry.hasReferenceGeometry, importedDimensions: importedDimensions
         )
     }
 }
@@ -216,13 +218,32 @@ final class Viewport: MTKView, MTKViewDelegate {
     private var drawRetryCount = 0
     private var activeTransition: CameraTransition?
 
+    private lazy var dimensionOverlay = DimensionOverlay(viewport: self)
+    private var measurementClickStart: NSPoint?
+    private var measurementPoints: [SIMD3<Float>] = []
+
+    var showsDimensions = false {
+        didSet {
+            guard showsDimensions != oldValue else { return }
+            dimensionOverlay.isHidden = !showsDimensions
+            dimensionOverlay.needsDisplay = true
+        }
+    }
+    var isMeasuring = false {
+        didSet {
+            guard isMeasuring != oldValue else { return }
+            if isMeasuring { measurementPoints.removeAll() }
+            dimensionOverlay.needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
     var orientation: simd_quatf { rotation }
     var onCameraChange: (() -> Void)?
     var onManualOrbit: (() -> Void)?
     var onContextMenuRequest: ((NSEvent, NSView) -> NSMenu?)?
 
     var showsEdges = true { didSet { requestRedraw() } }
-    var backdropStyle: ViewportBackdropStyle = .automatic { didSet { requestRedraw() } }
     var prefersReducedMotion = false
     var prefersReducedTransparency = false { didSet { requestRedraw() } }
     var prefersIncreasedContrast = false { didSet { requestRedraw() } }
@@ -288,17 +309,21 @@ final class Viewport: MTKView, MTKViewDelegate {
         enableSetNeedsDisplay = true
         setAccessibilityLabel("三维模型视口")
         setAccessibilityHelp("拖动旋转，按住 Shift 或右键拖动平移，双指捏合或滚动缩放，双击适应窗口，右键轻点打开快捷菜单。")
+        dimensionOverlay.frame = bounds
+        dimensionOverlay.autoresizingMask = [.width, .height]
+        dimensionOverlay.isHidden = true
+        addSubview(dimensionOverlay)
         updateClearColor()
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var systemIsDark: Bool {
+    private var usesDarkAppearance: Bool {
         effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
     private func updateClearColor() {
-        clearColor = systemIsDark ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
+        clearColor = usesDarkAppearance ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
                                   : MTLClearColorMake(0.66, 0.71, 0.78, 1)
         requestRedraw()
     }
@@ -311,49 +336,14 @@ final class Viewport: MTKView, MTKViewDelegate {
     private func currentBackgroundUniforms() -> BackgroundUniforms {
         let reduceTrans = prefersReducedTransparency || NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let highContrast = prefersIncreasedContrast || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        let useDark: Bool = switch backdropStyle {
-        case .automatic: systemIsDark
-        case .studioDark, .slate: true
-        case .galleryLight: false
-        }
-
-        var top: SIMD3<Float>
-        var bottom: SIMD3<Float>
-        var glow: SIMD3<Float>
-        var glowStrength: Float = reduceTrans ? 0.0 : 0.20
-        var vignetteStrength: Float = (reduceTrans || highContrast) ? 0.02 : 0.12
-
-        switch backdropStyle {
-        case .automatic:
-            if useDark {
-                top = SIMD3(0.034, 0.046, 0.068)
-                bottom = SIMD3(0.018, 0.025, 0.038)
-                glow = SIMD3(0.10, 0.20, 0.34)
-            } else {
-                top = SIMD3(0.73, 0.78, 0.84)
-                bottom = SIMD3(0.55, 0.61, 0.69)
-                glow = SIMD3(0.20, 0.22, 0.25)
-                glowStrength = reduceTrans ? 0.0 : 0.20
-                vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.08
-            }
-        case .studioDark:
-            top = SIMD3(0.025, 0.034, 0.052)
-            bottom = SIMD3(0.011, 0.015, 0.024)
-            glow = SIMD3(0.06, 0.10, 0.16)
-            glowStrength = reduceTrans ? 0.0 : 0.26
-            vignetteStrength = (reduceTrans || highContrast) ? 0.02 : 0.14
-        case .galleryLight:
-            top = SIMD3(0.73, 0.78, 0.84)
-            bottom = SIMD3(0.55, 0.61, 0.69)
-            glow = SIMD3(0.20, 0.22, 0.25)
-            glowStrength = reduceTrans ? 0.0 : 0.20
-            vignetteStrength = (reduceTrans || highContrast) ? 0.0 : 0.08
-        case .slate:
-            top = SIMD3(0.066, 0.098, 0.142)
-            bottom = SIMD3(0.034, 0.052, 0.080)
-            glow = SIMD3(0.12, 0.22, 0.34)
-            glowStrength = reduceTrans ? 0.0 : 0.22
-        }
+        let dark = usesDarkAppearance
+        var top = dark ? SIMD3<Float>(0.066, 0.098, 0.142) : SIMD3<Float>(0.73, 0.78, 0.84)
+        var bottom = dark ? SIMD3<Float>(0.034, 0.052, 0.080) : SIMD3<Float>(0.55, 0.61, 0.69)
+        let glow = dark ? SIMD3<Float>(0.12, 0.22, 0.34) : SIMD3<Float>(0.20, 0.22, 0.25)
+        let glowStrength: Float = reduceTrans ? 0.0 : (dark ? 0.22 : 0.20)
+        let vignetteStrength: Float = dark
+            ? (reduceTrans || highContrast ? 0.02 : 0.12)
+            : (reduceTrans || highContrast ? 0.0 : 0.08)
 
         if reduceTrans {
             let flat = (top + bottom) * 0.5
@@ -371,6 +361,10 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     func show(_ mesh: RenderMesh, from view: StandardView = .isometric, animated: Bool = false) {
         self.mesh = mesh
+        measurementPoints.removeAll()
+        measurementClickStart = nil
+        window?.invalidateCursorRects(for: self)
+        dimensionOverlay.needsDisplay = true
         if bounds.width < 40 || bounds.height < 40 {
             cancelCameraAnimation()
             rotation = view.rotation.normalized
@@ -388,6 +382,10 @@ final class Viewport: MTKView, MTKViewDelegate {
         cancelCameraAnimation()
         needsInitialFit = false
         mesh = nil
+        measurementPoints.removeAll()
+        measurementClickStart = nil
+        window?.invalidateCursorRects(for: self)
+        dimensionOverlay.needsDisplay = true
         requestRedraw()
     }
 
@@ -472,6 +470,7 @@ final class Viewport: MTKView, MTKViewDelegate {
         let logStart = log(max(transition.startHalfHeight, 0.00005))
         let logTarget = log(max(transition.targetHalfHeight, 0.00005))
         halfHeight = exp(logStart + (logTarget - logStart) * eased)
+        if showsDimensions { dimensionOverlay.needsDisplay = true }
         onCameraChange?()
 
         if progress >= 1 {
@@ -480,7 +479,8 @@ final class Viewport: MTKView, MTKViewDelegate {
             halfHeight = transition.targetHalfHeight
             activeTransition = nil
             isPaused = true
-            onCameraChange?()
+            if showsDimensions { dimensionOverlay.needsDisplay = true }
+        onCameraChange?()
             requestRedraw()
         }
     }
@@ -503,6 +503,7 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     private func changed() {
         requestRedraw()
+        if showsDimensions { dimensionOverlay.needsDisplay = true }
         onCameraChange?()
     }
 
@@ -593,9 +594,7 @@ final class Viewport: MTKView, MTKViewDelegate {
                 encoder.setDepthStencilState(edgeDepth)
                 encoder.setDepthBias(-0.00008, slopeScale: 0, clamp: 0)
                 if let lines = mesh.lines {
-                    let isDark = backdropStyle == .studioDark || backdropStyle == .slate
-                        || (backdropStyle == .automatic && systemIsDark)
-                    var color: SIMD4<Float> = isDark ? SIMD4(0.55, 0.73, 0.92, 1) : SIMD4(0.046, 0.11, 0.19, 1)
+                    var color: SIMD4<Float> = usesDarkAppearance ? SIMD4(0.55, 0.73, 0.92, 1) : SIMD4(0.046, 0.11, 0.19, 1)
                     encoder.setFragmentBytes(&color, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
                     encoder.setVertexBuffer(lines, offset: 0, index: 0)
                     encoder.drawPrimitives(type: .line, vertexStart: 0, vertexCount: mesh.lineVertexCount)
@@ -617,20 +616,26 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        if mesh != nil {
-            addCursorRect(bounds, cursor: isDragging ? .closedHand : .openHand)
-        }
+        guard mesh != nil, let window else { return }
+        // 画布在透明标题栏下方全出血绘制，手形光标只在内容区生效。
+        let cursorRect = visibleRect.intersection(convert(window.contentLayoutRect, from: nil))
+        guard !cursorRect.isEmpty else { return }
+        let cursor: NSCursor = isDragging ? .closedHand : (isMeasuring ? .crosshair : .openHand)
+        addCursorRect(cursorRect, cursor: cursor)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard mesh != nil else { return }
         cancelCameraAnimation()
-        if event.clickCount == 2 {
+        let point = convert(event.locationInWindow, from: nil)
+        if isMeasuring {
+            measurementClickStart = point
+        } else if event.clickCount == 2 {
             fit(animated: true)
             return
         }
-        dragPoint = convert(event.locationInWindow, from: nil)
-        isDragging = true
+        dragPoint = point
+        isDragging = !isMeasuring
         window?.invalidateCursorRects(for: self)
     }
 
@@ -652,6 +657,11 @@ final class Viewport: MTKView, MTKViewDelegate {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if let start = measurementClickStart {
+            measurementClickStart = nil
+            let point = convert(event.locationInWindow, from: nil)
+            if isMeasuring, hypot(point.x - start.x, point.y - start.y) <= 4 { measure(at: point) }
+        }
         dragPoint = nil
         if isDragging {
             isDragging = false
@@ -695,6 +705,13 @@ final class Viewport: MTKView, MTKViewDelegate {
     override func otherMouseDragged(with event: NSEvent) { drag(event, panning: true) }
 
     override func mouseDragged(with event: NSEvent) {
+        if let start = measurementClickStart {
+            let point = convert(event.locationInWindow, from: nil)
+            guard hypot(point.x - start.x, point.y - start.y) > 4 else { return }
+            measurementClickStart = nil
+            isDragging = true
+            window?.invalidateCursorRects(for: self)
+        }
         drag(event, panning: event.modifierFlags.contains(.shift))
     }
 
@@ -710,6 +727,115 @@ final class Viewport: MTKView, MTKViewDelegate {
             onManualOrbit?()
             changed()
         }
+    }
+
+    private func measure(at point: NSPoint) {
+        guard let picked = pickMeasurementPoint(at: point) else { return }
+        if measurementPoints.count == 2 { measurementPoints.removeAll() }
+        measurementPoints.append(picked)
+        dimensionOverlay.needsDisplay = true
+    }
+
+    var measurementDistance: Double? {
+        guard let mesh, measurementPoints.count == 2 else { return nil }
+        let delta = SIMD3<Double>(measurementPoints[1] - measurementPoints[0])
+        return simd_length(delta) * simd_length(mesh.dimensions) / 2
+    }
+
+    func projectMeasurementPoint(_ point: SIMD3<Float>) -> NSPoint {
+        let p = rotation.inverse.act(point)
+        let scale = CGFloat(Float(bounds.height) / (2 * halfHeight))
+        return NSPoint(x: bounds.midX + CGFloat(p.x + pan.x) * scale,
+                       y: bounds.midY + CGFloat(p.y + pan.y) * scale)
+    }
+
+    func pickMeasurementPoint(at point: NSPoint) -> SIMD3<Float>? {
+        guard let mesh, bounds.height > 0 else { return nil }
+        let unitsPerPoint = 2 * halfHeight / Float(bounds.height)
+        let x = Float(point.x - bounds.midX) * unitsPerPoint - pan.x
+        let y = Float(point.y - bounds.midY) * unitsPerPoint - pan.y
+        let origin = rotation.act(SIMD3(x, y, 2))
+        let direction = rotation.act(SIMD3(0, 0, -1))
+        var depth = Float.infinity
+        var hit: SIMD3<Float>?
+        var nearestCorner: SIMD3<Float>?
+        if let vertexBuffer = mesh.vertices, let indexBuffer = mesh.indices {
+            let vertices = vertexBuffer.contents().assumingMemoryBound(to: STEPVertex.self)
+            let indices = indexBuffer.contents().assumingMemoryBound(to: UInt32.self)
+            for i in stride(from: 0, to: mesh.indexCount, by: 3) {
+                let a = vector(vertices[Int(indices[i])].position)
+                let b = vector(vertices[Int(indices[i + 1])].position)
+                let c = vector(vertices[Int(indices[i + 2])].position)
+                guard let t = rayTriangleDepth(origin: origin, direction: direction, a: a, b: b, c: c),
+                      t < depth else { continue }
+                depth = t
+                let intersection = origin + t * direction
+                hit = intersection
+                nearestCorner = [a, b, c].min { lhs, rhs in
+                    simd_length_squared(lhs - intersection) < simd_length_squared(rhs - intersection)
+                }
+            }
+        }
+
+        if let wire = mesh.lines {
+            let values = wire.contents().assumingMemoryBound(to: STEPPoint.self)
+            var bestOffset: CGFloat = 7
+            var lineHit: SIMD3<Float>?
+            for i in stride(from: 0, to: mesh.lineVertexCount, by: 2) {
+                let a = vector(values[i])
+                let b = vector(values[i + 1])
+                let start = projectMeasurementPoint(a)
+                let end = projectMeasurementPoint(b)
+                let dx = end.x - start.x, dy = end.y - start.y
+                let length = dx * dx + dy * dy
+                guard length > 0 else { continue }
+                let t = min(1, max(0, ((point.x - start.x) * dx + (point.y - start.y) * dy) / length))
+                let offset = hypot(start.x + t * dx - point.x, start.y + t * dy - point.y)
+                let candidate = a + Float(t) * (b - a)
+                guard offset <= bestOffset, simd_dot(candidate - origin, direction) <= depth + unitsPerPoint else { continue }
+                bestOffset = offset
+                lineHit = candidate
+            }
+            if let lineHit { return lineHit }
+        }
+        if let nearestCorner {
+            let projected = projectMeasurementPoint(nearestCorner)
+            if hypot(projected.x - point.x, projected.y - point.y) <= 6 { return nearestCorner }
+        }
+        return hit
+    }
+
+    fileprivate var measurementAnnotations: [DimensionAnnotation] {
+        guard showsDimensions, let mesh else { return [] }
+        let h = mesh.halfExtents
+        let axes = ["X", "Y", "Z"]
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
+        let viewDirection = rotation.act(SIMD3<Float>(0, 0, 1))
+        let corner = SIMD3(viewDirection.x >= 0 ? h.x : -h.x,
+                           viewDirection.y >= 0 ? h.y : -h.y,
+                           viewDirection.z >= 0 ? h.z : -h.z)
+        var annotations = [DimensionAnnotation]()
+        for axis in 0..<3 where mesh.dimensions[axis] > 0 {
+            var other = corner
+            other[axis] = -corner[axis]
+            let text = "\(axes[axis]) \(mesh.dimensions[axis].formatted(format)) \(mesh.dimensionUnit)"
+            annotations.append(DimensionAnnotation(text: text, from: corner, to: other))
+        }
+        for dimension in mesh.importedDimensions {
+            if let anchor = dimension.anchor {
+                annotations.append(DimensionAnnotation(text: dimension.text, from: anchor))
+            }
+        }
+        if let first = measurementPoints.first {
+            if let length = measurementDistance {
+                let second = measurementPoints[1]
+                annotations.append(DimensionAnnotation(text: "\(length.formatted(format)) \(mesh.dimensionUnit)",
+                                                       from: first, to: second, isMeasurement: true))
+            } else {
+                annotations.append(DimensionAnnotation(text: "点 1", from: first, isMeasurement: true))
+            }
+        }
+        return annotations
     }
 
     private func arcball(_ point: NSPoint) -> SIMD3<Float> {
@@ -751,6 +877,87 @@ final class Viewport: MTKView, MTKViewDelegate {
     override func magnify(with event: NSEvent) {
         cancelCameraAnimation()
         zoom(exp(-Float(event.magnification)), around: convert(event.locationInWindow, from: nil))
+    }
+}
+
+private func vector(_ point: STEPPoint) -> SIMD3<Float> {
+    SIMD3(point.x, point.y, point.z)
+}
+
+func rayTriangleDepth(origin: SIMD3<Float>, direction: SIMD3<Float>,
+                      a: SIMD3<Float>, b: SIMD3<Float>, c: SIMD3<Float>) -> Float? {
+    let ab = b - a
+    let ac = c - a
+    let cross = simd_cross(direction, ac)
+    let det = simd_dot(ab, cross)
+    guard abs(det) > 1e-15 else { return nil }
+    let delta = origin - a
+    let u = simd_dot(delta, cross) / det
+    guard u >= -1e-6, u <= 1 + 1e-6 else { return nil }
+    let q = simd_cross(delta, ab)
+    let v = simd_dot(direction, q) / det
+    guard v >= -1e-6, u + v <= 1 + 1e-6 else { return nil }
+    let distance = simd_dot(ac, q) / det
+    return distance >= 0 ? distance : nil
+}
+
+private struct DimensionAnnotation {
+    let text: String
+    let from: SIMD3<Float>
+    var to: SIMD3<Float>?
+    var isMeasurement = false
+}
+
+private final class DimensionOverlay: NSView {
+    private weak var viewport: Viewport?
+
+    init(viewport: Viewport) {
+        self.viewport = viewport
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let viewport else { return }
+        let annotations = viewport.measurementAnnotations
+        var occupied: [NSRect] = []
+        for annotation in annotations.reversed() {
+            let from = viewport.projectMeasurementPoint(annotation.from)
+            let to = annotation.to.map(viewport.projectMeasurementPoint)
+            let ink = annotation.isMeasurement ? NSColor.systemOrange : NSColor.controlAccentColor
+            let text = NSAttributedString(string: annotation.text, attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
+                .foregroundColor: NSColor.labelColor
+            ])
+            let center = to.map { NSPoint(x: (from.x + $0.x) / 2, y: (from.y + $0.y) / 2) } ?? from
+            guard bounds.insetBy(dx: 3, dy: 3).contains(center) else { continue }
+            let size = text.size()
+            var label = NSRect(x: center.x - size.width / 2 - 6, y: center.y + 7, width: size.width + 12, height: size.height + 6)
+            label.origin.x = min(max(label.minX, 4), max(4, bounds.width - label.width - 4))
+            for _ in 0..<4 where occupied.contains(where: { $0.intersects(label) }) {
+                label.origin.y += label.height + 3
+            }
+            if label.maxY > bounds.maxY - 4 || occupied.contains(where: { $0.intersects(label) }) { continue }
+            occupied.append(label.insetBy(dx: -3, dy: -2))
+            ink.setStroke()
+            ink.setFill()
+            if let to {
+                let line = NSBezierPath()
+                line.move(to: from)
+                line.line(to: to)
+                line.lineWidth = 1.5
+                line.stroke()
+            }
+            for point in [from, to].compactMap({ $0 }) {
+                NSBezierPath(ovalIn: NSRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6)).fill()
+            }
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(roundedRect: label, xRadius: 6, yRadius: 6).fill()
+            text.draw(at: NSPoint(x: label.minX + 6, y: label.minY + 3))
+        }
     }
 }
 

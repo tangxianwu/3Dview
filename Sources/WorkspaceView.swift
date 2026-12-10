@@ -68,7 +68,8 @@ struct MetalViewportRepresentable: NSViewRepresentable {
 
     private func syncState(to viewport: Viewport) {
         viewport.showsEdges = model.showsEdges
-        viewport.backdropStyle = model.backdropStyle
+        viewport.showsDimensions = model.showsDimensions
+        viewport.isMeasuring = model.isMeasuring
         viewport.prefersReducedMotion = reduceMotion || !model.enableCameraAnimations
         viewport.prefersReducedTransparency = reduceTransparency
         viewport.prefersIncreasedContrast = contrast == .increased
@@ -183,6 +184,9 @@ private struct WorkspaceContentView: View {
 
     @Bindable var model: WorkspaceModel
     @ViewState private var isDropTargeted = false
+    @AppStorage(AppPreferenceKey.defaultBackdropStyle) private var appearanceRaw = ViewerAppearance.automatic.rawValue
+
+    private var appearance: ViewerAppearance { ViewerAppearance(storedValue: appearanceRaw) }
 
     private var panelAnimation: Animation {
         reduceMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.38, bounce: 0.14)
@@ -197,12 +201,15 @@ private struct WorkspaceContentView: View {
                     WindowConfigurator(
                         title: model.windowTitle,
                         representedURL: model.selectedItem?.url,
-                        preferredAppearance: model.backdropStyle.preferredNSAppearance
+                        preferredAppearance: appearance.preferredNSAppearance
                     )
                 }
 
             VStack(spacing: 0) {
-                FloatingTopBar(model: model)
+                FloatingTopBar(model: model, appearance: Binding(
+                    get: { appearance },
+                    set: { appearanceRaw = $0.rawValue }
+                ))
 
                 HStack(alignment: .top, spacing: 12) {
                     if model.showsSidebar {
@@ -217,7 +224,7 @@ private struct WorkspaceContentView: View {
                     }
 
                     CenterViewportOverlay(model: model)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
                     if model.showInspector {
                         FloatingInspectorGlassPanel(model: model)
@@ -239,7 +246,6 @@ private struct WorkspaceContentView: View {
 
             LiquidGlassDropOverlay(isTargeted: isDropTargeted)
         }
-        .preferredColorScheme(model.backdropStyle.preferredColorScheme)
         .ignoresSafeArea(.container, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -248,6 +254,10 @@ private struct WorkspaceContentView: View {
         .quickLookPreview($model.quickLookURL, in: model.items.map(\.url))
         .focusedSceneValue(\.workspaceModel, model)
         .onKeyPress(.escape) {
+            if model.isMeasuring {
+                model.isMeasuring = false
+                return .handled
+            }
             guard model.isViewDockExpanded else { return .ignored }
             withAnimation(panelAnimation) {
                 model.isViewDockExpanded = false
@@ -310,6 +320,8 @@ private struct FloatingTopBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var model: WorkspaceModel
+
+    @Binding var appearance: ViewerAppearance
 
     var body: some View {
         HStack(spacing: 10) {
@@ -464,6 +476,51 @@ private struct FloatingTopBar: View {
                     .opacity(colorScheme.disabledToolOpacity)
                     .accessibilityLabel("共享当前模型文件")
                 }
+
+                Button {
+                    model.showsDimensions.toggle()
+                } label: {
+                    Image(systemName: "ruler")
+                        .foregroundStyle(model.showsDimensions ? Color.accentColor : Color.primary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!model.hasModel)
+                .opacity(model.hasModel ? 1 : colorScheme.disabledToolOpacity)
+                .help(model.showsDimensions ? "隐藏尺寸标注" : "显示尺寸标注")
+                .accessibilityLabel(model.showsDimensions ? "隐藏尺寸标注" : "显示尺寸标注")
+
+                if model.hasModel && model.showsDimensions {
+                    Button {
+                        model.isMeasuring.toggle()
+                    } label: {
+                        Image(systemName: "scope")
+                            .foregroundStyle(model.isMeasuring ? Color.accentColor : Color.primary)
+                            .frame(width: 28, height: 28)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.isMeasuring ? "退出两点测距（Esc）" : "两点测距")
+                    .accessibilityLabel(model.isMeasuring ? "退出两点测距" : "两点测距")
+                }
+
+                Menu {
+                    Picker("外观", selection: $appearance) {
+                        ForEach(ViewerAppearance.allCases) { style in
+                            Label(style.displayName, systemImage: style.symbolName).tag(style)
+                        }
+                    }
+                } label: {
+                    Image(systemName: appearance.symbolName)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("外观：\(appearance.displayName)")
+                .accessibilityLabel("外观")
+                .accessibilityValue(appearance.displayName)
 
                 Button {
                     withAnimation(reduceMotion ? .easeInOut(duration: 0.16) : .spring(duration: 0.36, bounce: 0.14)) {
@@ -739,6 +796,16 @@ private struct CenterViewportOverlay: View {
             LiquidGlassStatusPill(model: model)
                 .padding(.top, 4)
 
+            if model.isMeasuring {
+                Text("点击模型上的两点 · Esc 退出")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .adaptiveLiquidGlass(in: Capsule())
+                    .allowsHitTesting(false)
+            }
+
             Spacer()
 
             if !model.hasModel && !model.isLoading {
@@ -749,16 +816,24 @@ private struct CenterViewportOverlay: View {
             Spacer()
 
             if model.hasModel {
-                HStack(alignment: .center, spacing: 8) {
-                    LiquidGlassAxisOrb(model: model)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        LiquidGlassAxisOrb(model: model)
+                        Spacer(minLength: 6)
+                        LiquidGlassViewDock(model: model)
+                        Spacer(minLength: 6)
+                        LiquidGlassDimensionsBadge(model: model)
+                    }
 
-                    Spacer(minLength: 6)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        LiquidGlassViewDock(model: model)
 
-                    LiquidGlassViewDock(model: model)
-
-                    Spacer(minLength: 6)
-
-                    LiquidGlassDimensionsBadge(model: model)
+                        HStack(spacing: 8) {
+                            LiquidGlassAxisOrb(model: model)
+                            Spacer(minLength: 6)
+                            LiquidGlassDimensionsBadge(model: model)
+                        }
+                    }
                 }
                 .padding(.horizontal, 4)
                 .padding(.bottom, 2)
@@ -842,6 +917,18 @@ private struct FloatingInspectorGlassPanel: View {
                         }
                     }
 
+                    if model.showsDimensions && !model.importedDimensions.isEmpty {
+                        inspectorSection("STEP 工程尺寸") {
+                            LazyVStack(alignment: .leading, spacing: 5) {
+                                ForEach(model.importedDimensions.indices, id: \.self) { index in
+                                    Text(model.importedDimensions[index].text)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+
                     inspectorSection("显示与环境") {
                         VStack(spacing: 9) {
                             inspectorToggleRow("显示模型边线", isOn: Binding(
@@ -865,32 +952,6 @@ private struct FloatingInspectorGlassPanel: View {
                             .disabled(!model.hasReferenceGeometry)
 
                             inspectorToggleRow("相机平滑过渡", isOn: $model.enableCameraAnimations)
-
-                            HStack(spacing: 10) {
-                                ForEach(ViewportBackdropStyle.allCases) { style in
-                                    let isSelected = model.backdropStyle == style
-                                    Button {
-                                        model.setBackdropStyle(style)
-                                    } label: {
-                                        Circle()
-                                            .fill(style.swatchGradient)
-                                            .frame(width: 22, height: 22)
-                                            .overlay {
-                                                Circle()
-                                                    .strokeBorder(
-                                                        isSelected ? Color.accentColor : Color.primary.opacity(0.22),
-                                                        lineWidth: isSelected ? 2 : 0.8
-                                                    )
-                                            }
-                                            .padding(2)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help(style.displayName)
-                                    .accessibilityLabel("影棚背景：\(style.displayName)")
-                                }
-                                Spacer()
-                            }
-                            .padding(.top, 2)
                         }
                         .font(.system(size: 12.5))
                     }

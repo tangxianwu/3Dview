@@ -225,7 +225,6 @@ final class WorkspaceModel {
     var selectedID: URL?
     var quickLookURL: URL?
 
-    var isReading = false
     var hasModel = false
     var loadError: String?
     var renderNotice: String?
@@ -239,7 +238,6 @@ final class WorkspaceModel {
     var showsSidebar = true
     var showInspector = true
     var isViewDockExpanded = false
-    var backdropStyle: ViewportBackdropStyle
     var enableCameraAnimations: Bool
 
     var dimensionX: Double = 0
@@ -247,6 +245,13 @@ final class WorkspaceModel {
     var dimensionZ: Double = 0
     var dimensionUnit = ""
     var formattedDimensions = ""
+    var showsDimensions = false {
+        didSet {
+            if !showsDimensions { isMeasuring = false }
+        }
+    }
+    var isMeasuring = false
+    var importedDimensions: [ImportedDimension] = []
     var triangleCount = 0
     var edgeSegmentCount = 0
     var lineSegmentCount = 0
@@ -254,17 +259,25 @@ final class WorkspaceModel {
 
     @ObservationIgnored private var copyFeedbackTask: Task<Void, Never>?
 
+    private struct LoadKey: Hashable {
+        let url: URL
+        let showsReferences: Bool
+    }
+
+    @ObservationIgnored private var meshes: [LoadKey: RenderMesh] = [:]
+    @ObservationIgnored private var reading: LoadKey?
+    @ObservationIgnored private var discardCurrentRead = false
+
+
     init() {
         let defaults = UserDefaults.standard
         let defaultEdges = defaults.object(forKey: AppPreferenceKey.defaultShowsEdges) as? Bool ?? true
         let defaultRefs = defaults.object(forKey: AppPreferenceKey.defaultShowReferences) as? Bool ?? false
         let defaultAnim = defaults.object(forKey: AppPreferenceKey.enableCameraAnimations) as? Bool ?? true
-        let rawStyle = defaults.string(forKey: AppPreferenceKey.defaultBackdropStyle) ?? ViewportBackdropStyle.automatic.rawValue
 
         self.showsEdges = defaultEdges
         self.showsReferenceGeometry = defaultRefs
         self.enableCameraAnimations = defaultAnim
-        self.backdropStyle = ViewportBackdropStyle(rawValue: rawStyle) ?? .automatic
 
         self.viewportBridge.onViewportAttached = { [weak self] in
             self?.startReadingIfNeeded()
@@ -344,12 +357,29 @@ final class WorkspaceModel {
         guard standardized != selectedID || (retryFailed && loadError != nil) else { return }
         selectedID = standardized
         showsReferenceGeometry = UserDefaults.standard.object(forKey: AppPreferenceKey.defaultShowReferences) as? Bool ?? false
-        reloadSelectedFile()
+        displaySelectedFile()
     }
 
     func reloadSelectedFile() {
-        clearViewportState()
-        startReadingIfNeeded()
+        guard let selectedID else { return }
+        removeCachedMeshes(for: [selectedID])
+        displaySelectedFile()
+    }
+
+    private func removeCachedMeshes(for urls: Set<URL>) {
+        meshes = meshes.filter { !urls.contains($0.key.url) }
+        if let reading, urls.contains(reading.url) { discardCurrentRead = true }
+    }
+
+    private func displaySelectedFile() {
+        guard let selectedID else { return }
+        let key = LoadKey(url: selectedID, showsReferences: showsReferenceGeometry)
+        if let mesh = meshes[key] {
+            display(mesh, from: selectedID)
+        } else {
+            clearViewportState()
+            startReadingIfNeeded()
+        }
     }
 
     private func clearViewportState() {
@@ -360,6 +390,8 @@ final class WorkspaceModel {
         renderNotice = nil
         isNoticeDismissed = false
         formattedDimensions = ""
+        importedDimensions = []
+        isMeasuring = false
         dimensionX = 0
         dimensionY = 0
         dimensionZ = 0
@@ -372,55 +404,73 @@ final class WorkspaceModel {
     }
 
     func startReadingIfNeeded() {
-        guard !isReading, !hasModel, loadError == nil,
-              let url = selectedID,
-              let viewport = viewportBridge.viewport,
-              let device = viewport.device else { return }
+        guard !hasModel, loadError == nil, let url = selectedID,
+              let device = viewportBridge.viewport?.device else { return }
 
-        isReading = true
-        let showReferences = showsReferenceGeometry
+        let key = LoadKey(url: url, showsReferences: showsReferenceGeometry)
+        if let mesh = meshes[key] {
+            display(mesh, from: url)
+            return
+        }
+        guard reading == nil else { return }
+
+        reading = key
+        discardCurrentRead = false
         Task {
             let result: Result<RenderMesh, any Error>
             do {
-                result = .success(try await RenderMesh.load(url, device: device, showReferences: showReferences))
+                result = .success(try await RenderMesh.load(url, device: device, showReferences: key.showsReferences))
             } catch {
                 result = .failure(error)
             }
-            isReading = false
-            guard selectedID == url, showsReferenceGeometry == showReferences else {
+            reading = nil
+            guard !discardCurrentRead else {
                 startReadingIfNeeded()
                 return
             }
-
+            if case .success(let mesh) = result { meshes[key] = mesh }
+            guard selectedID == url, showsReferenceGeometry == key.showsReferences else {
+                startReadingIfNeeded()
+                return
+            }
             switch result {
             case .success(let mesh):
-                hasModel = true
-                renderNotice = mesh.notice
-                isNoticeDismissed = false
-                hasReferenceGeometry = mesh.hasReferenceGeometry
-                hasEdges = mesh.edges != nil
-                triangleCount = mesh.triangleCount
-                edgeSegmentCount = mesh.edgeSegmentCount
-                lineSegmentCount = mesh.lineSegmentCount
-
-                let planarDWG = url.pathExtension.lowercased() == "dwg" && mesh.halfExtents.z < 0.000001
-                let initialView: StandardView = planarDWG ? .top : .isometric
-                activeStandardView = initialView
-                viewport.showsEdges = showsEdges
-                viewport.show(mesh, from: initialView, animated: false)
-                viewportBridge.refreshAxis()
-
-                let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
-                let d = mesh.dimensions
-                dimensionX = d.x
-                dimensionY = d.y
-                dimensionZ = d.z
-                dimensionUnit = mesh.dimensionUnit
-                formattedDimensions = "\(d.x.formatted(format)) × \(d.y.formatted(format)) × \(d.z.formatted(format)) \(mesh.dimensionUnit)"
+                display(mesh, from: url)
             case .failure(let error):
                 loadError = error.localizedDescription
             }
         }
+    }
+
+    private func display(_ mesh: RenderMesh, from url: URL) {
+        hasModel = true
+        loadError = nil
+        isMeasuring = false
+        renderNotice = mesh.notice
+        isNoticeDismissed = false
+        hasReferenceGeometry = mesh.hasReferenceGeometry
+        hasEdges = mesh.edges != nil
+        triangleCount = mesh.triangleCount
+        edgeSegmentCount = mesh.edgeSegmentCount
+        lineSegmentCount = mesh.lineSegmentCount
+        importedDimensions = mesh.importedDimensions
+
+        let planarDWG = url.pathExtension.lowercased() == "dwg" && mesh.halfExtents.z < 0.000001
+        let initialView: StandardView = planarDWG ? .top : .isometric
+        activeStandardView = initialView
+        if let viewport = viewportBridge.viewport {
+            viewport.showsEdges = showsEdges
+            viewport.show(mesh, from: initialView, animated: false)
+            viewportBridge.refreshAxis()
+        }
+
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...3))
+        let d = mesh.dimensions
+        dimensionX = d.x
+        dimensionY = d.y
+        dimensionZ = d.z
+        dimensionUnit = mesh.dimensionUnit
+        formattedDimensions = "\(d.x.formatted(format)) × \(d.y.formatted(format)) × \(d.z.formatted(format)) \(mesh.dimensionUnit)"
     }
 
     func removeItem(_ id: URL, undoManager: UndoManager?) {
@@ -448,6 +498,7 @@ final class WorkspaceModel {
         }
 
         items.removeAll { ids.contains($0.id) }
+        removeCachedMeshes(for: ids)
         if nextSelection != selectedID {
             selectFile(nextSelection)
         }
@@ -477,6 +528,7 @@ final class WorkspaceModel {
         let snapshotItems = items
         let snapshotSelection = selectedID
         items.removeAll()
+        removeCachedMeshes(for: Set(snapshotItems.map(\.id)))
         selectFile(nil)
         registerSnapshotUndo(
             previousItems: snapshotItems,
@@ -494,6 +546,7 @@ final class WorkspaceModel {
             let currentItems = target.items
             let currentSelection = target.selectedID
             target.items = previousItems
+            target.removeCachedMeshes(for: Set(currentItems.map(\.id)).subtracting(previousItems.map(\.id)))
             if currentSelection != previousSelection {
                 target.selectFile(previousSelection)
             }
@@ -536,7 +589,7 @@ final class WorkspaceModel {
     func toggleReferenceGeometry() {
         guard hasReferenceGeometry else { return }
         showsReferenceGeometry.toggle()
-        reloadSelectedFile()
+        displaySelectedFile()
     }
 
     func toggleSidebar() {
@@ -545,11 +598,6 @@ final class WorkspaceModel {
 
     func toggleInspector() {
         showInspector.toggle()
-    }
-
-    func setBackdropStyle(_ style: ViewportBackdropStyle) {
-        backdropStyle = style
-        viewportBridge.viewport?.backdropStyle = style
     }
 
     func copyDimensions() {
@@ -580,49 +628,38 @@ final class WorkspaceModel {
     }
 }
 
-extension ViewportBackdropStyle {
-    var swatchGradient: LinearGradient {
+enum ViewerAppearance: String, CaseIterable, Identifiable {
+    case automatic
+    case light = "galleryLight"
+    case dark = "slate"
+
+    init(storedValue: String) {
+        self = storedValue == "studioDark" ? .dark : Self(rawValue: storedValue) ?? .automatic
+    }
+
+    var id: String { rawValue }
+
+    var displayName: String {
         switch self {
-        case .automatic:
-            LinearGradient(
-                colors: [Color(red: 0.90, green: 0.93, blue: 0.97), Color(red: 0.08, green: 0.12, blue: 0.19)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .studioDark:
-            LinearGradient(
-                colors: [Color(red: 0.08, green: 0.11, blue: 0.16), Color(red: 0.02, green: 0.03, blue: 0.05)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .galleryLight:
-            LinearGradient(
-                colors: [Color(red: 0.88, green: 0.91, blue: 0.94), Color(red: 0.74, green: 0.78, blue: 0.84)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .slate:
-            LinearGradient(
-                colors: [Color(red: 0.14, green: 0.22, blue: 0.34), Color(red: 0.06, green: 0.10, blue: 0.16)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        case .automatic: "跟随系统"
+        case .light: "浅色展台"
+        case .dark: "工业灰蓝"
         }
     }
 
-    var preferredColorScheme: ColorScheme? {
+    var symbolName: String {
         switch self {
-        case .automatic: nil
-        case .studioDark, .slate: .dark
-        case .galleryLight: .light
+        case .automatic: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
         }
     }
 
     var preferredNSAppearance: NSAppearance? {
         switch self {
         case .automatic: nil
-        case .studioDark, .slate: NSAppearance(named: .darkAqua)
-        case .galleryLight: NSAppearance(named: .aqua)
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
         }
     }
 }

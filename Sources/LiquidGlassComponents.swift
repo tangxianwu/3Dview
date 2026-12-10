@@ -114,22 +114,33 @@ struct LiquidGlassViewDock: View {
 
     var body: some View {
         GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 8) {
-                if model.isViewDockExpanded {
-                    expandedViewsCluster
-                        .glassEffectTransition(.matchedGeometry)
-                } else {
-                    collapsedViewToggle
-                        .glassEffectTransition(.matchedGeometry)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    viewSelector
+                    quickToolsCluster
                 }
 
-                quickToolsCluster
+                VStack(alignment: .trailing, spacing: 6) {
+                    viewSelector
+                    quickToolsCluster
+                }
             }
             .padding(.horizontal, 4)
         }
         .animation(springAnimation, value: model.isViewDockExpanded)
         .animation(springAnimation, value: model.hasReferenceGeometry)
         .animation(springAnimation, value: model.activeStandardView)
+    }
+
+    private var viewSelector: some View {
+        Group {
+            if model.isViewDockExpanded {
+                expandedViewsCluster
+            } else {
+                collapsedViewToggle
+            }
+        }
+        .glassEffectTransition(.matchedGeometry)
     }
 
     private var collapsedViewToggle: some View {
@@ -166,57 +177,72 @@ struct LiquidGlassViewDock: View {
     }
 
     private var expandedViewsCluster: some View {
-        HStack(spacing: 4) {
-            ForEach(StandardView.allCases) { view in
-                let isSelected = model.activeStandardView == view
-                Button {
-                    model.setStandardView(view)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: view.symbolName)
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text(view.shortTitle)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
-                    .background {
-                        if isSelected {
-                            Capsule().fill(Color.accentColor.opacity(0.16))
-                        }
-                    }
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .help("\(view.rawValue)（⌘\(view.shortcutDigit)）")
-                .accessibilityLabel("\(view.rawValue)视图")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) {
+                standardViewButtons
+
+                Divider()
+                    .frame(height: 16)
+                    .padding(.horizontal, 2)
+
+                collapseViewToggle
             }
 
-            Divider()
-                .frame(height: 16)
-                .padding(.horizontal, 2)
-
-            Button {
-                withAnimation(springAnimation) {
-                    model.isViewDockExpanded = false
-                }
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 11, weight: .bold))
-                    .frame(width: 24, height: 24)
-                    .contentShape(Circle())
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 4)], spacing: 4) {
+                standardViewButtons
+                collapseViewToggle
             }
-            .buttonStyle(.plain)
-            .help("收起标准视图栏（Esc）")
-            .accessibilityLabel("收起标准视图栏")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .adaptiveLiquidGlass(interactive: true, in: Capsule())
+        .adaptiveLiquidGlass(interactive: true, in: RoundedRectangle(cornerRadius: 18))
         .glassEffectID("viewSelector", in: dockNamespace)
+    }
+
+    private var standardViewButtons: some View {
+        ForEach(StandardView.allCases) { view in
+            let isSelected = model.activeStandardView == view
+            Button {
+                model.setStandardView(view)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: view.symbolName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text(view.shortTitle)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+                .background {
+                    if isSelected {
+                        Capsule().fill(Color.accentColor.opacity(0.16))
+                    }
+                }
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help("\(view.rawValue)（⌘\(view.shortcutDigit)）")
+            .accessibilityLabel("\(view.rawValue)视图")
+        }
+    }
+
+    private var collapseViewToggle: some View {
+        Button {
+            withAnimation(springAnimation) {
+                model.isViewDockExpanded = false
+            }
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 24, height: 24)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("收起标准视图栏（Esc）")
+        .accessibilityLabel("收起标准视图栏")
     }
 
     private var quickToolsCluster: some View {
@@ -364,17 +390,18 @@ struct LiquidGlassDimensionsBadge: View {
             Button {
                 model.copyDimensions()
             } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: model.copiedFeedback ? "checkmark.circle.fill" : "ruler")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(model.copiedFeedback ? Color.green : Color.secondary)
-                        .contentTransition(.symbolEffect(.replace))
-                Text(model.copiedFeedback ? "已复制" : model.formattedDimensions)
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .monospacedDigit()
-                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 7) {
+                        badgeIcon
+                        Text(model.copiedFeedback ? "已复制" : model.formattedDimensions)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    badgeIcon
                 }
-                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6.5)
                 .contentShape(Capsule())
@@ -385,9 +412,16 @@ struct LiquidGlassDimensionsBadge: View {
                 interactive: true,
                 in: Capsule()
             )
-            .help("模型沿 X × Y × Z 轴的整体包围盒范围（点击复制，⇧⌘C）")
+            .help("\(model.formattedDimensions)（点击复制，⇧⌘C）")
             .accessibilityLabel("模型整体尺寸 \(model.formattedDimensions)，点击可复制")
         }
+    }
+
+    private var badgeIcon: some View {
+        Image(systemName: model.copiedFeedback ? "checkmark.circle.fill" : "ruler")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(model.copiedFeedback ? Color.green : Color.secondary)
+            .contentTransition(.symbolEffect(.replace))
     }
 }
 

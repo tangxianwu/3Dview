@@ -10,6 +10,17 @@ extern "C" {
 
 typedef struct { float x, y, z; } STEPPoint;
 typedef struct { STEPPoint position, normal, color; } STEPVertex;
+typedef enum {
+    STEPDimensionLength, STEPDimensionDiameter, STEPDimensionRadius, STEPDimensionAngle,
+    STEPDimensionThickness
+} STEPDimensionKind;
+typedef struct {
+    STEPDimensionKind kind;
+    double value, lower, upper;
+    bool hasRange, hasTolerance;
+    bool hasAnchor;
+    STEPPoint anchor;
+} STEPDimension;
 typedef struct {
     const STEPVertex *vertices;
     size_t vertexCount;
@@ -17,6 +28,8 @@ typedef struct {
     size_t indexCount;
     const STEPPoint *edges;
     size_t edgeVertexCount;
+    const STEPDimension *dimensions;
+    size_t dimensionCount;
     double width, depth, height;
     STEPPoint halfExtents;
     bool hasReferenceGeometry;
