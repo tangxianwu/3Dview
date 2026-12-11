@@ -53,11 +53,12 @@ struct ThreeDViewApp: App {
         WindowGroup("3Dview") {
             WorkspaceView()
                 .frame(minWidth: 820, minHeight: 520)
+                .handlesExternalEvents(preferring: [], allowing: ["file:"])
         }
         .defaultSize(width: 1240, height: 760)
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.disabled)
-        .handlesExternalEvents(matching: Set<String>())
+        .handlesExternalEvents(matching: ["file:"])
         .commands {
             AppCommands(activeModel: activeModel, undoManager: undoManager)
         }
