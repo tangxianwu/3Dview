@@ -31,6 +31,7 @@ private final class WorkspaceModelBox: ObservableObject {
 
 /// 将原生 Metal 三维视口桥接到 SwiftUI 画布层，支持全出血渲染与自适应背景风格。
 struct MetalViewportRepresentable: NSViewRepresentable {
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -67,6 +68,7 @@ struct MetalViewportRepresentable: NSViewRepresentable {
     }
 
     private func syncState(to viewport: Viewport) {
+        viewport.usesDarkAppearance = colorScheme == .dark
         viewport.showsEdges = model.showsEdges
         viewport.showsDimensions = model.showsDimensions
         viewport.isMeasuring = model.isMeasuring
@@ -80,7 +82,6 @@ struct MetalViewportRepresentable: NSViewRepresentable {
 private struct WindowConfigurator: NSViewRepresentable {
     let title: String
     let representedURL: URL?
-    let preferredAppearance: NSAppearance?
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
@@ -110,9 +111,6 @@ private struct WindowConfigurator: NSViewRepresentable {
         }
         if window.isMovableByWindowBackground {
             window.isMovableByWindowBackground = false
-        }
-        if window.appearance?.name != preferredAppearance?.name {
-            window.appearance = preferredAppearance
         }
         if window.title != title {
             window.title = title
@@ -178,6 +176,7 @@ struct WorkspaceView: View {
 }
 
 private struct WorkspaceContentView: View {
+    @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.undoManager) private var undoManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.appearsActive) private var appearsActive
@@ -200,8 +199,7 @@ private struct WorkspaceContentView: View {
                 .background {
                     WindowConfigurator(
                         title: model.windowTitle,
-                        representedURL: model.selectedItem?.url,
-                        preferredAppearance: appearance.preferredNSAppearance
+                        representedURL: model.selectedItem?.url
                     )
                 }
 
@@ -246,6 +244,7 @@ private struct WorkspaceContentView: View {
 
             LiquidGlassDropOverlay(isTargeted: isDropTargeted)
         }
+        .environment(\.colorScheme, appearance.colorScheme ?? systemColorScheme)
         .ignoresSafeArea(.container, edges: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in

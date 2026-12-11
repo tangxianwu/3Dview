@@ -677,11 +677,11 @@ enum ViewerAppearance: String {
         }
     }
 
-    var preferredNSAppearance: NSAppearance? {
+    var colorScheme: ColorScheme? {
         switch self {
         case .automatic: nil
-        case .light: NSAppearance(named: .aqua)
-        case .dark: NSAppearance(named: .darkAqua)
+        case .light: .light
+        case .dark: .dark
         }
     }
 }

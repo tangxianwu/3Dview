@@ -319,19 +319,19 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var usesDarkAppearance: Bool {
-        effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    var usesDarkAppearance = false {
+        didSet {
+            guard usesDarkAppearance != oldValue else { return }
+            updateClearColor()
+        }
     }
 
     private func updateClearColor() {
+        appearance = NSAppearance(named: usesDarkAppearance ? .darkAqua : .aqua)
         clearColor = usesDarkAppearance ? MTLClearColorMake(0.032, 0.044, 0.065, 1)
                                   : MTLClearColorMake(0.66, 0.71, 0.78, 1)
+        dimensionOverlay.needsDisplay = true
         requestRedraw()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateClearColor()
     }
 
     private func currentBackgroundUniforms() -> BackgroundUniforms {

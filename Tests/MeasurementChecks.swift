@@ -29,6 +29,11 @@ enum MeasurementChecks {
         let urls = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0).standardizedFileURL }
         let step = urls[0], obj = urls[1]
         let viewport = try Viewport(device: MTLCreateSystemDefaultDevice()!)
+        viewport.usesDarkAppearance = true
+        precondition(viewport.clearColor.red < 0.1)
+        viewport.usesDarkAppearance = false
+        precondition(viewport.clearColor.red > 0.6)
+        print("PASS immediate viewport palette updates")
         let frame = NSRect(x: 0, y: 0, width: 820, height: 520)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         viewport.frame = frame
