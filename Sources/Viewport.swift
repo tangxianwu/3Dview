@@ -211,15 +211,15 @@ final class Viewport: MTKView, MTKViewDelegate {
     private var halfHeight: Float = 1.25
     private var dragPoint: NSPoint?
     private var isDragging = false
-    private var rightDownPoint: NSPoint?
-    private var didRightDrag = false
+    private var pointerStart: NSPoint?
+    private var pointerButton: Int?
+    weak var cursorRegion: NSView?
     private var needsInitialFit = false
     private var redrawScheduled = false
     private var drawRetryCount = 0
     private var activeTransition: CameraTransition?
 
     private lazy var dimensionOverlay = DimensionOverlay(viewport: self)
-    private var measurementClickStart: NSPoint?
     private var measurementPoints: [SIMD3<Float>] = []
 
     var showsDimensions = false {
@@ -232,9 +232,10 @@ final class Viewport: MTKView, MTKViewDelegate {
     var isMeasuring = false {
         didSet {
             guard isMeasuring != oldValue else { return }
+            cancelPointerInteraction()
             if isMeasuring { measurementPoints.removeAll() }
             dimensionOverlay.needsDisplay = true
-            window?.invalidateCursorRects(for: self)
+            refreshPointerCursor()
         }
     }
 
@@ -362,8 +363,8 @@ final class Viewport: MTKView, MTKViewDelegate {
     func show(_ mesh: RenderMesh, from view: StandardView = .isometric, animated: Bool = false) {
         self.mesh = mesh
         measurementPoints.removeAll()
-        measurementClickStart = nil
-        window?.invalidateCursorRects(for: self)
+        cancelPointerInteraction()
+        refreshPointerCursor()
         dimensionOverlay.needsDisplay = true
         if bounds.width < 40 || bounds.height < 40 {
             cancelCameraAnimation()
@@ -383,8 +384,8 @@ final class Viewport: MTKView, MTKViewDelegate {
         needsInitialFit = false
         mesh = nil
         measurementPoints.removeAll()
-        measurementClickStart = nil
-        window?.invalidateCursorRects(for: self)
+        cancelPointerInteraction()
+        refreshPointerCursor()
         dimensionOverlay.needsDisplay = true
         requestRedraw()
     }
@@ -509,6 +510,7 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        cancelPointerInteraction()
         let center = NotificationCenter.default
         let observedNames: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification,
@@ -519,7 +521,10 @@ final class Viewport: MTKView, MTKViewDelegate {
         for name in observedNames {
             center.removeObserver(self, name: name, object: nil)
         }
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
         if let window {
+            center.addObserver(self, selector: #selector(windowDidResignKey(_:)),
+                               name: NSWindow.didResignKeyNotification, object: window)
             for name in observedNames {
                 center.addObserver(self, selector: #selector(handleWindowRedrawNotification(_:)), name: name, object: window)
             }
@@ -529,6 +534,10 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     @objc private func handleWindowRedrawNotification(_ notification: Notification) {
         requestRedraw()
+    }
+
+    @objc private func windowDidResignKey(_ notification: Notification) {
+        cancelPointerInteraction()
     }
 
     override func layout() {
@@ -614,105 +623,105 @@ final class Viewport: MTKView, MTKViewDelegate {
 
     override var acceptsFirstResponder: Bool { true }
 
+    private var interactionCursor: NSCursor {
+        if isDragging { return .closedHand }
+        return isMeasuring ? .crosshair : .openHand
+    }
+
+    private var canvasCursorRect: NSRect {
+        guard mesh != nil, let window, let cursorRegion,
+              cursorRegion.window === window else { return .zero }
+        return visibleRect
+            .intersection(convert(window.contentLayoutRect, from: nil))
+            .intersection(convert(cursorRegion.bounds, from: cursorRegion))
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard mesh != nil, let window else { return }
-        // 画布在透明标题栏下方全出血绘制，手形光标只在内容区生效。
-        let cursorRect = visibleRect.intersection(convert(window.contentLayoutRect, from: nil))
-        guard !cursorRect.isEmpty else { return }
-        let cursor: NSCursor = isDragging ? .closedHand : (isMeasuring ? .crosshair : .openHand)
-        addCursorRect(cursorRect, cursor: cursor)
+        let rect = canvasCursorRect
+        if !rect.isEmpty { addCursorRect(rect, cursor: interactionCursor) }
+    }
+
+    func refreshPointerCursor() {
+        guard let window else { return }
+        window.invalidateCursorRects(for: self)
+        let pointer = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        if window.isKeyWindow, canvasCursorRect.contains(pointer) { interactionCursor.set() }
+    }
+
+    private func beginPointerInteraction(_ event: NSEvent) {
+        guard mesh != nil, pointerButton == nil else { return }
+        cancelCameraAnimation()
+        let point = convert(event.locationInWindow, from: nil)
+        pointerStart = point
+        dragPoint = point
+        pointerButton = event.buttonNumber
+    }
+
+    private func cancelPointerInteraction() {
+        let didDrag = isDragging
+        pointerButton = nil
+        pointerStart = nil
+        dragPoint = nil
+        isDragging = false
+        if didDrag { refreshPointerCursor() }
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard mesh != nil else { return }
-        cancelCameraAnimation()
-        let point = convert(event.locationInWindow, from: nil)
-        if isMeasuring {
-            measurementClickStart = point
-        } else if event.clickCount == 2 {
+        guard mesh != nil, pointerButton == nil else { return }
+        if !isMeasuring, event.clickCount == 2 {
             fit(animated: true)
-            return
+        } else {
+            beginPointerInteraction(event)
         }
-        dragPoint = point
-        isDragging = !isMeasuring
-        window?.invalidateCursorRects(for: self)
     }
 
-    override func rightMouseDown(with event: NSEvent) {
-        guard mesh != nil else { return }
-        cancelCameraAnimation()
-        let point = convert(event.locationInWindow, from: nil)
-        dragPoint = point
-        rightDownPoint = point
-        didRightDrag = false
-    }
+    override func rightMouseDown(with event: NSEvent) { beginPointerInteraction(event) }
 
     override func otherMouseDown(with event: NSEvent) {
-        guard mesh != nil else { return }
-        cancelCameraAnimation()
-        dragPoint = convert(event.locationInWindow, from: nil)
-        isDragging = true
-        window?.invalidateCursorRects(for: self)
+        if event.buttonNumber == 2 { beginPointerInteraction(event) }
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let start = measurementClickStart {
-            measurementClickStart = nil
+        guard pointerButton == event.buttonNumber else { return }
+        if isMeasuring, !isDragging, let pointerStart {
             let point = convert(event.locationInWindow, from: nil)
-            if isMeasuring, hypot(point.x - start.x, point.y - start.y) <= 4 { measure(at: point) }
+            if hypot(point.x - pointerStart.x, point.y - pointerStart.y) <= 4 { measure(at: point) }
         }
-        dragPoint = nil
-        if isDragging {
-            isDragging = false
-            window?.invalidateCursorRects(for: self)
-        }
+        cancelPointerInteraction()
     }
 
     override func rightMouseUp(with event: NSEvent) {
-        dragPoint = nil
-        rightDownPoint = nil
-        if isDragging {
-            isDragging = false
-            window?.invalidateCursorRects(for: self)
-        }
-        if !didRightDrag, let menu = onContextMenuRequest?(event, self) {
+        guard pointerButton == event.buttonNumber, let pointerStart else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let wasClick = !isDragging && hypot(point.x - pointerStart.x, point.y - pointerStart.y) <= 4
+        cancelPointerInteraction()
+        if wasClick, let menu = onContextMenuRequest?(event, self) {
             NSMenu.popUpContextMenu(menu, with: event, for: self)
         }
-        didRightDrag = false
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        dragPoint = nil
-        if isDragging {
-            isDragging = false
-            window?.invalidateCursorRects(for: self)
-        }
+        if pointerButton == event.buttonNumber { cancelPointerInteraction() }
     }
-
-    override func rightMouseDragged(with event: NSEvent) {
-        let next = convert(event.locationInWindow, from: nil)
-        if let start = rightDownPoint, hypot(next.x - start.x, next.y - start.y) > 4 {
-            if !didRightDrag {
-                didRightDrag = true
-                isDragging = true
-                window?.invalidateCursorRects(for: self)
-            }
-        }
-        drag(event, panning: true)
-    }
-
-    override func otherMouseDragged(with event: NSEvent) { drag(event, panning: true) }
 
     override func mouseDragged(with event: NSEvent) {
-        if let start = measurementClickStart {
+        continuePointerInteraction(event, panning: event.modifierFlags.contains(.shift))
+    }
+
+    override func rightMouseDragged(with event: NSEvent) { continuePointerInteraction(event, panning: true) }
+
+    override func otherMouseDragged(with event: NSEvent) { continuePointerInteraction(event, panning: true) }
+
+    private func continuePointerInteraction(_ event: NSEvent, panning: Bool) {
+        guard pointerButton == event.buttonNumber, let pointerStart else { return }
+        if !isDragging {
             let point = convert(event.locationInWindow, from: nil)
-            guard hypot(point.x - start.x, point.y - start.y) > 4 else { return }
-            measurementClickStart = nil
+            guard hypot(point.x - pointerStart.x, point.y - pointerStart.y) > 4 else { return }
             isDragging = true
-            window?.invalidateCursorRects(for: self)
+            refreshPointerCursor()
         }
-        drag(event, panning: event.modifierFlags.contains(.shift))
+        drag(event, panning: panning)
     }
 
     private func drag(_ event: NSEvent, panning: Bool) {
@@ -985,6 +994,7 @@ final class AxisView: NSView {
     }
 
     private var trackingArea: NSTrackingArea?
+    private var pressedTarget: HitTarget?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -999,16 +1009,10 @@ final class AxisView: NSView {
         trackingArea = area
     }
 
-    override func resetCursorRects() {
-        super.resetCursorRects()
-        addCursorRect(bounds, cursor: .pointingHand)
-    }
-
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        let center = NSPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) * 0.5
-        return hypot(local.x - center.x, local.y - center.y) <= radius ? self : nil
+        guard visibleRect.contains(local), hitTarget(at: local) != nil else { return nil }
+        return self
     }
 
     private func projectedAxes() -> [(label: String, view: StandardView, direction: SIMD3<Float>, color: NSColor)] {
@@ -1026,6 +1030,8 @@ final class AxisView: NSView {
     private func hitTarget(at point: NSPoint) -> HitTarget? {
         let origin = NSPoint(x: bounds.midX, y: bounds.midY)
         let axes = projectedAxes()
+        guard !axes.isEmpty else { return nil }
+        if hypot(point.x - origin.x, point.y - origin.y) <= 6 { return .origin }
         for entry in axes.reversed() {
             let x = CGFloat(entry.direction.x)
             let y = CGFloat(entry.direction.y)
@@ -1033,9 +1039,6 @@ final class AxisView: NSView {
             if hypot(point.x - tip.x, point.y - tip.y) <= 8.5 {
                 return .axis(entry.view)
             }
-        }
-        if hypot(point.x - origin.x, point.y - origin.y) <= 7 {
-            return .origin
         }
         return nil
     }
@@ -1050,14 +1053,16 @@ final class AxisView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        switch hitTarget(at: point) {
-        case .axis(let view):
-            onSelectView?(view)
-        case .origin:
-            onSelectView?(.isometric)
-        case nil:
-            onSelectView?(.isometric)
+        pressedTarget = hitTarget(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressedTarget = nil }
+        guard let pressedTarget, pressedTarget == hitTarget(at: convert(event.locationInWindow, from: nil))
+        else { return }
+        switch pressedTarget {
+        case .axis(let view): onSelectView?(view)
+        case .origin: onSelectView?(.isometric)
         }
     }
 

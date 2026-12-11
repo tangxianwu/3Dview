@@ -100,15 +100,23 @@ struct ModelItem: Identifiable, Hashable, Sendable {
 final class ViewportBridge {
     weak var viewport: Viewport?
     weak var axisView: AxisView?
+    weak var cursorRegion: NSView?
     var onViewportAttached: (() -> Void)?
     private var contextMenuCoordinator: ViewportContextMenuCoordinator?
 
     func attach(viewport: Viewport) {
         self.viewport = viewport
+        viewport.cursorRegion = cursorRegion
         if let axisView {
             axisView.viewport = viewport
         }
         onViewportAttached?()
+    }
+
+    func attach(cursorRegion: NSView) {
+        self.cursorRegion = cursorRegion
+        viewport?.cursorRegion = cursorRegion
+        viewport?.refreshPointerCursor()
     }
 
     func attach(axisView: AxisView) {
@@ -361,9 +369,17 @@ final class WorkspaceModel {
     }
 
     func reloadSelectedFile() {
-        guard let selectedID else { return }
-        removeCachedMeshes(for: [selectedID])
-        displaySelectedFile()
+        if let selectedID { reloadFile(selectedID) }
+    }
+
+    func reloadFile(_ url: URL) {
+        let standardized = url.standardizedFileURL
+        removeCachedMeshes(for: [standardized])
+        if standardized == selectedID {
+            displaySelectedFile()
+        } else {
+            selectFile(standardized)
+        }
     }
 
     private func removeCachedMeshes(for urls: Set<URL>) {
@@ -628,7 +644,7 @@ final class WorkspaceModel {
     }
 }
 
-enum ViewerAppearance: String, CaseIterable, Identifiable {
+enum ViewerAppearance: String {
     case automatic
     case light = "galleryLight"
     case dark = "slate"
@@ -637,7 +653,13 @@ enum ViewerAppearance: String, CaseIterable, Identifiable {
         self = storedValue == "studioDark" ? .dark : Self(rawValue: storedValue) ?? .automatic
     }
 
-    var id: String { rawValue }
+    var next: Self {
+        switch self {
+        case .automatic: .light
+        case .light: .dark
+        case .dark: .automatic
+        }
+    }
 
     var displayName: String {
         switch self {

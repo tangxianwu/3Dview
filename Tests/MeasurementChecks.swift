@@ -13,15 +13,15 @@ enum MeasurementChecks {
         preconditionFailure("Timed out loading model")
     }
 
+    static func mouse(_ type: NSEvent.EventType, at point: NSPoint, in view: NSView, window: NSWindow) -> NSEvent {
+        NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil), modifierFlags: [],
+                           timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                           eventNumber: 0, clickCount: 1, pressure: 1)!
+    }
+
     static func click(_ point: NSPoint, in viewport: Viewport, window: NSWindow) {
-        let location = viewport.convert(point, to: nil)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = NSEvent.mouseEvent(with: type, location: location, modifierFlags: [],
-                                           timestamp: 0, windowNumber: window.windowNumber,
-                                           context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
-            if type == .leftMouseDown { viewport.mouseDown(with: event) }
-            else { viewport.mouseUp(with: event) }
-        }
+        viewport.mouseDown(with: mouse(.leftMouseDown, at: point, in: viewport, window: window))
+        viewport.mouseUp(with: mouse(.leftMouseUp, at: point, in: viewport, window: window))
     }
 
     static func main() async throws {
@@ -62,6 +62,46 @@ enum MeasurementChecks {
         precondition(viewport.measurementDistance == nil, "Third point starts a new distance")
         print("PASS interactive point picking: \(distance) mm")
 
+        var menuRequests = 0
+        viewport.onContextMenuRequest = { _, _ in
+            menuRequests += 1
+            return nil
+        }
+        let origin = viewport.projectMeasurementPoint(.zero)
+        let jitter = NSPoint(x: origin.x + 2, y: origin.y)
+        let movedPoint = NSPoint(x: origin.x + 16, y: origin.y)
+        viewport.rightMouseDown(with: mouse(.rightMouseDown, at: origin, in: viewport, window: window))
+        viewport.rightMouseDragged(with: mouse(.rightMouseDragged, at: jitter, in: viewport, window: window))
+        viewport.rightMouseUp(with: mouse(.rightMouseUp, at: jitter, in: viewport, window: window))
+        precondition(menuRequests == 1 && viewport.projectMeasurementPoint(.zero) == origin, "Right-click jitter moved the model")
+
+        viewport.rightMouseDown(with: mouse(.rightMouseDown, at: origin, in: viewport, window: window))
+        viewport.rightMouseDragged(with: mouse(.rightMouseDragged, at: movedPoint, in: viewport, window: window))
+        let afterPan = viewport.projectMeasurementPoint(.zero)
+        precondition(afterPan != origin)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        viewport.rightMouseDragged(with: mouse(.rightMouseDragged, at: origin, in: viewport, window: window))
+        viewport.rightMouseUp(with: mouse(.rightMouseUp, at: origin, in: viewport, window: window))
+        precondition(menuRequests == 1 && viewport.projectMeasurementPoint(.zero) == afterPan, "Drag survived loss of focus")
+        print("PASS right-click jitter and cancelled drag")
+
+        let axis = AxisView(frame: NSRect(x: 0, y: 0, width: 52, height: 52))
+        viewport.addSubview(axis)
+        axis.viewport = viewport
+        var selectedView: StandardView?
+        axis.onSelectView = { selectedView = $0 }
+        let axisCenter = NSPoint(x: 26, y: 26)
+        let blank = NSPoint(x: 4, y: 26)
+        precondition(axis.hitTest(blank) == nil)
+        axis.mouseDown(with: mouse(.leftMouseDown, at: axisCenter, in: axis, window: window))
+        axis.mouseUp(with: mouse(.leftMouseUp, at: blank, in: axis, window: window))
+        precondition(selectedView == nil)
+        axis.mouseDown(with: mouse(.leftMouseDown, at: axisCenter, in: axis, window: window))
+        axis.mouseUp(with: mouse(.leftMouseUp, at: axisCenter, in: axis, window: window))
+        precondition(selectedView == .isometric)
+        axis.removeFromSuperview()
+        print("PASS axis blank hit and press–release behavior")
+
         model.selectFile(obj)
         await waitForLoad(model)
         precondition(model.hasModel && model.dimensionUnit == "文件单位")
@@ -73,10 +113,9 @@ enum MeasurementChecks {
         precondition(model.hasModel && model.importedDimensions.count == 1, "Expected cached STEP without file IO")
         model.selectFile(obj)
         precondition(model.hasModel && model.importedDimensions.isEmpty, "Expected cached OBJ")
-        model.selectFile(step)
-        model.reloadSelectedFile()
+        model.reloadFile(step)
         await waitForLoad(model)
-        precondition(!model.hasModel && model.loadError != nil, "Explicit reload should access file")
+        precondition(model.selectedID == step && !model.hasModel && model.loadError != nil, "Reload on an unselected item should access the file")
         print("PASS instant switching, cache metadata and explicit reload")
 
         if urls.count > 2 {

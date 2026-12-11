@@ -505,21 +505,17 @@ private struct FloatingTopBar: View {
                     .accessibilityLabel(model.isMeasuring ? "退出两点测距" : "两点测距")
                 }
 
-                Menu {
-                    Picker("外观", selection: $appearance) {
-                        ForEach(ViewerAppearance.allCases) { style in
-                            Label(style.displayName, systemImage: style.symbolName).tag(style)
-                        }
-                    }
+                Button {
+                    appearance = appearance.next
                 } label: {
                     Image(systemName: appearance.symbolName)
                         .font(.system(size: 12.5, weight: .medium))
                         .frame(width: 28, height: 28)
+                        .contentShape(Circle())
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .help("外观：\(appearance.displayName)")
-                .accessibilityLabel("外观")
+                .buttonStyle(.plain)
+                .help("当前：\(appearance.displayName)，点击切换到\(appearance.next.displayName)")
+                .accessibilityLabel("切换外观")
                 .accessibilityValue(appearance.displayName)
 
                 Button {
@@ -667,13 +663,7 @@ private struct FloatingSidebarGlassPanel: View {
                                 item: item,
                                 isSelected: model.selectedID == item.id,
                                 onSelect: { model.selectFile(item.id) },
-                                onReload: {
-                                    if model.selectedID == item.id {
-                                        model.reloadSelectedFile()
-                                    } else {
-                                        model.selectFile(item.id, retryFailed: true)
-                                    }
-                                },
+                                onReload: { model.reloadFile(item.id) },
                                 onQuickLook: { model.quickLookURL = item.url },
                                 onReveal: { model.revealInFinder(item.url) },
                                 onCopyPath: { model.copyFilePath(item.url) },
@@ -786,6 +776,40 @@ private struct FloatingSidebarFileRow: View {
     }
 }
 
+private struct CanvasCursorRegion: NSViewRepresentable {
+    let bridge: ViewportBridge
+
+    func makeNSView(context: Context) -> RegionView {
+        let view = RegionView()
+        view.bridge = bridge
+        bridge.attach(cursorRegion: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: RegionView, context: Context) {}
+
+    final class RegionView: NSView {
+        weak var bridge: ViewportBridge?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            bridge?.viewport?.refreshPointerCursor()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            bridge?.viewport?.refreshPointerCursor()
+        }
+
+        override func setFrameOrigin(_ newOrigin: NSPoint) {
+            super.setFrameOrigin(newOrigin)
+            bridge?.viewport?.refreshPointerCursor()
+        }
+    }
+}
+
 /// 中间开放视口覆盖层：空白处完全透传事件至底层 Metal 视口，仅在顶部与底部放置悬浮液态玻璃微件。
 private struct CenterViewportOverlay: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -806,14 +830,16 @@ private struct CenterViewportOverlay: View {
                     .allowsHitTesting(false)
             }
 
-            Spacer()
-
-            if !model.hasModel && !model.isLoading {
-                LiquidGlassEmptyStage(model: model)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+            VStack(spacing: 0) {
+                Spacer()
+                if !model.hasModel && !model.isLoading {
+                    LiquidGlassEmptyStage(model: model)
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                }
+                Spacer()
             }
-
-            Spacer()
+            .frame(maxWidth: .infinity)
+            .background { CanvasCursorRegion(bridge: model.viewportBridge) }
 
             if model.hasModel {
                 ViewThatFits(in: .horizontal) {
