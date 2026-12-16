@@ -119,6 +119,7 @@ struct RenderMesh {
     var notice: String? = nil
     var hasReferenceGeometry = false
     var importedDimensions: [ImportedDimension] = []
+    var pointCount = 0
 
     var triangleCount: Int { indexCount / 3 }
     var edgeSegmentCount: Int { edgeVertexCount / 2 }
@@ -130,7 +131,10 @@ struct RenderMesh {
         if type == "dwg" { return try DWGImport.load(url, device: device) }
         var message = [CChar](repeating: 0, count: 512)
         let result = url.withUnsafeFileSystemRepresentation { path in
-            path.flatMap { step_read($0, showReferences, &message, message.count) }
+            path.flatMap {
+                if type == "ply" { return ply_read($0, &message, message.count) }
+                return step_read($0, showReferences, &message, message.count)
+            }
         }
         guard let result else {
             let description = message.withUnsafeBufferPointer { buffer in
@@ -146,10 +150,16 @@ struct RenderMesh {
         let edgesSize = geometry.edgeVertexCount * MemoryLayout<STEPPoint>.stride
 
         guard max(verticesSize, indicesSize, edgesSize) <= device.maxBufferLength,
-              let vertexData = geometry.vertices, let indexData = geometry.indices,
-              let vertices = device.makeBuffer(bytes: vertexData, length: verticesSize, options: .storageModeShared),
-              let indices = device.makeBuffer(bytes: indexData, length: indicesSize, options: .storageModeShared)
+              let vertexData = geometry.vertices,
+              let vertices = device.makeBuffer(bytes: vertexData, length: verticesSize, options: .storageModeShared)
         else { throw ModelError(message: "模型超出当前设备可用的图形内存。") }
+
+        var indices: (any MTLBuffer)?
+        if indicesSize > 0, let indexData = geometry.indices {
+            guard let buffer = device.makeBuffer(bytes: indexData, length: indicesSize, options: .storageModeShared)
+            else { throw ModelError(message: "图形内存不足，无法加载模型面片。") }
+            indices = buffer
+        }
 
         var edges: (any MTLBuffer)?
         if edgesSize > 0, let edgeData = geometry.edges {
@@ -164,9 +174,10 @@ struct RenderMesh {
             edges: edges, edgeVertexCount: geometry.edgeVertexCount,
             dimensions: SIMD3(geometry.width, geometry.depth, geometry.height),
             halfExtents: SIMD3(geometry.halfExtents.x, geometry.halfExtents.y, geometry.halfExtents.z),
-            dimensionUnit: ["obj", "stl", "brep"].contains(type) ? "文件单位" : "mm",
+            dimensionUnit: ["obj", "stl", "brep", "ply"].contains(type) ? "文件单位" : "mm",
             notice: geometry.hasReferenceGeometry && !showReferences ? "已隐藏运动范围参考几何，可在视图控制中恢复显示。" : nil,
-            hasReferenceGeometry: geometry.hasReferenceGeometry, importedDimensions: importedDimensions
+            hasReferenceGeometry: geometry.hasReferenceGeometry, importedDimensions: importedDimensions,
+            pointCount: type == "ply" && geometry.indexCount == 0 ? geometry.vertexCount : 0
         )
     }
 }
@@ -200,6 +211,7 @@ final class Viewport: MTKView, MTKViewDelegate {
     private let queue: any MTLCommandQueue
     private let backgroundPipeline: any MTLRenderPipelineState
     private let surfacePipeline: any MTLRenderPipelineState
+    private let pointPipeline: any MTLRenderPipelineState
     private let edgePipeline: any MTLRenderPipelineState
     private let backgroundDepth: any MTLDepthStencilState
     private let surfaceDepth: any MTLDepthStencilState
@@ -272,6 +284,10 @@ final class Viewport: MTKView, MTKViewDelegate {
         pipeline.vertexFunction = library.makeFunction(name: "surfaceVertex")
         pipeline.fragmentFunction = library.makeFunction(name: "surfaceFragment")
         surfacePipeline = try device.makeRenderPipelineState(descriptor: pipeline)
+
+        pipeline.vertexFunction = library.makeFunction(name: "pointVertex")
+        pipeline.fragmentFunction = library.makeFunction(name: "pointFragment")
+        pointPipeline = try device.makeRenderPipelineState(descriptor: pipeline)
 
         pipeline.vertexFunction = library.makeFunction(name: "edgeVertex")
         pipeline.fragmentFunction = library.makeFunction(name: "edgeFragment")
@@ -597,6 +613,11 @@ final class Viewport: MTKView, MTKViewDelegate {
                 encoder.setVertexBuffer(vertices, offset: 0, index: 0)
                 encoder.drawIndexedPrimitives(type: .triangle, indexCount: mesh.indexCount,
                                               indexType: .uint32, indexBuffer: indices, indexBufferOffset: 0)
+            } else if let vertices = mesh.vertices, mesh.pointCount > 0 {
+                encoder.setRenderPipelineState(pointPipeline)
+                encoder.setDepthStencilState(surfaceDepth)
+                encoder.setVertexBuffer(vertices, offset: 0, index: 0)
+                encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: mesh.pointCount)
             }
             if mesh.lines != nil || (showsEdges && mesh.edges != nil) {
                 encoder.setRenderPipelineState(edgePipeline)
@@ -765,6 +786,25 @@ final class Viewport: MTKView, MTKViewDelegate {
         let y = Float(point.y - bounds.midY) * unitsPerPoint - pan.y
         let origin = rotation.act(SIMD3(x, y, 2))
         let direction = rotation.act(SIMD3(0, 0, -1))
+        if let buffer = mesh.vertices, mesh.pointCount > 0 {
+            let vertices = buffer.contents().assumingMemoryBound(to: STEPVertex.self)
+            var bestOffset = (6 * unitsPerPoint) * (6 * unitsPerPoint)
+            var bestDepth = Float.infinity
+            var nearest: SIMD3<Float>?
+            for i in 0..<mesh.pointCount {
+                let vertex = vector(vertices[i].position)
+                let delta = vertex - origin
+                let depth = simd_dot(delta, direction)
+                let offset = simd_length_squared(delta - depth * direction)
+                if offset < bestOffset || (offset == bestOffset && depth < bestDepth) {
+                    bestOffset = offset
+                    bestDepth = depth
+                    nearest = vertex
+                }
+            }
+            return nearest
+        }
+
         var depth = Float.infinity
         var hit: SIMD3<Float>?
         var nearestCorner: SIMD3<Float>?

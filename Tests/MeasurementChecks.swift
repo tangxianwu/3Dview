@@ -24,6 +24,89 @@ enum MeasurementChecks {
         viewport.mouseUp(with: mouse(.leftMouseUp, at: point, in: viewport, window: window))
     }
 
+    static func checkPLY(in directory: URL, viewport: Viewport) async throws {
+        let device = viewport.device!
+        let ascii = directory.appendingPathComponent("concave.PLY")
+        try Data("""
+        ply
+        format ascii 1.0
+        element vertex 5
+        property uchar red
+        property double z
+        property double x
+        property double y
+        property uchar green
+        property uchar blue
+        element face 1
+        property list uchar int vertex_index
+        end_header
+        255 0 0 0 0 0
+        255 0 4 0 0 0
+        255 0 4 4 0 0
+        255 0 2 1 0 0
+        255 0 0 4 0 0
+        5 0 1 2 3 4
+
+        """.utf8).write(to: ascii)
+        precondition(WorkspaceModel.isSupportedModel(ascii) && ModelFormat.from(url: ascii) == .ply)
+        let mesh = try await RenderMesh.load(ascii, device: device)
+        precondition(mesh.triangleCount == 3 && mesh.pointCount == 0)
+        precondition(mesh.dimensions == SIMD3(4, 4, 0) && mesh.dimensionUnit == "文件单位")
+        let vertices = mesh.vertices!.contents().assumingMemoryBound(to: STEPVertex.self)
+        let indices = mesh.indices!.contents().assumingMemoryBound(to: UInt32.self)
+        precondition(vertices[0].color.x == 1 && vertices[0].color.y == 0)
+        var area: Float = 0
+        for i in stride(from: 0, to: mesh.indexCount, by: 3) {
+            let a = vertices[Int(indices[i])].position
+            let b = vertices[Int(indices[i + 1])].position
+            let c = vertices[Int(indices[i + 2])].position
+            area += abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) / 2
+        }
+        precondition(abs(area - 1.25) < 0.001, "Concavity must be preserved")
+
+        for littleEndian in [true, false] {
+            let order = littleEndian ? "little" : "big"
+            let url = directory.appendingPathComponent("points-\(order).ply")
+            var data = Data("""
+            ply
+            format binary_\(order)_endian 1.0
+            element vertex 2
+            property float x
+            property float y
+            property float z
+            property uchar red
+            property uchar green
+            property uchar blue
+            end_header
+
+            """.utf8)
+            for x: Float in [0, 10] {
+                for coordinate in [x, 0, 0] {
+                    var bits = littleEndian ? coordinate.bitPattern.littleEndian : coordinate.bitPattern.bigEndian
+                    withUnsafeBytes(of: &bits) { data.append(contentsOf: $0) }
+                }
+                data.append(contentsOf: [0, 255, 0])
+            }
+            try data.write(to: url)
+            let cloud = try await RenderMesh.load(url, device: device)
+            precondition(cloud.pointCount == 2 && cloud.triangleCount == 0 && cloud.indices == nil)
+            precondition(cloud.dimensions == SIMD3(10, 0, 0))
+            let points = cloud.vertices!.contents().assumingMemoryBound(to: STEPVertex.self)
+            precondition(points[0].color.y == 1 && points[1].position.x == 1)
+            viewport.show(cloud, from: .top, animated: false)
+            let projected = viewport.projectMeasurementPoint(SIMD3(1, 0, 0))
+            precondition(viewport.pickMeasurementPoint(at: projected) == SIMD3(1, 0, 0))
+
+            try Data(data.dropLast()).write(to: url)
+            do {
+                _ = try await RenderMesh.load(url, device: device)
+                preconditionFailure("Truncated PLY must be rejected")
+            } catch is ModelError {
+            }
+        }
+        print("PASS PLY concave mesh, vertex RGB, both binary byte orders, point picking and truncated data")
+    }
+
     static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let urls = CommandLine.arguments.dropFirst().map { URL(fileURLWithPath: $0).standardizedFileURL }
@@ -141,6 +224,7 @@ enum MeasurementChecks {
             let median = samples.sorted()[samples.count / 2]
             print("BENCH workspace first selection \(cold) ms, cached median \(median) ms, ratio \(cold / median)x")
         }
+        try await checkPLY(in: step.deletingLastPathComponent(), viewport: viewport)
         _ = window
     }
 }

@@ -29,7 +29,7 @@
             <key>LSItemContentTypes</key>
             <array>
                 <string>org.khronos.glb</string><string>org.khronos.gltf</string>
-                <string>public.geometry-definition-format</string><string>public.standard-tesselated-geometry-format</string>
+                <string>public.geometry-definition-format</string><string>public.standard-tesselated-geometry-format</string><string>public.polygon-file-format</string>
                 <string>local.stepview.dwg</string><string>local.stepview.iges</string><string>local.stepview.brep</string>
             </array>
         </dict>

@@ -1019,7 +1019,11 @@ private struct FloatingInspectorGlassPanel: View {
 
                         inspectorSection("几何统计") {
                             VStack(spacing: 6) {
-                                statRow("三角面片", value: model.triangleCount.formatted())
+                                if model.pointCount > 0 {
+                                    statRow("点云点数", value: model.pointCount.formatted())
+                                } else {
+                                    statRow("三角面片", value: model.triangleCount.formatted())
+                                }
                                 if model.edgeSegmentCount > 0 {
                                     statRow("模型边线", value: model.edgeSegmentCount.formatted())
                                 }

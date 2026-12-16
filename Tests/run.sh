@@ -22,6 +22,8 @@ for lib in TKDESTEP TKDEIGES TKXSBase TKDEGLTF TKDEOBJ TKDESTL TKXCAF TKRWMesh T
 done
 xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 -isystem "$occt/include/opencascade" \
     -c Sources/STEPImport.cpp -o "$testing/STEPImport.o"
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 \
+    -c Sources/PLYImport.cpp -o "$testing/PLYImport.o"
 xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 -isystem "$occt/include/opencascade" \
     Tests/MeasurementFixture.cpp "${links[@]}" -Wl,-rpath,"$frameworks" -o "$testing/make-fixture"
 "$testing/make-fixture" "$testing/fixture.step"
@@ -40,7 +42,7 @@ OBJ
 xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 -O \
     -import-objc-header Sources/STEPImport.h \
     Tests/MeasurementChecks.swift Sources/Models.swift Sources/Viewport.swift Sources/DWGImport.swift \
-    "$testing/STEPImport.o" "${links[@]}" -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
+    "$testing/STEPImport.o" "$testing/PLYImport.o" "${links[@]}" -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     -o "$app/Contents/MacOS/3Dview"
 codesign --force --sign - "$app"
 "$app/Contents/MacOS/3Dview" "$testing/fixture.step" "$testing/fixture.obj" "$@"

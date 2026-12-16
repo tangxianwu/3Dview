@@ -22,6 +22,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
     case gltf = "glTF"
     case obj = "OBJ"
     case stl = "STL"
+    case ply = "PLY"
     case dwg = "DWG"
 
     static func from(url: URL) -> ModelFormat {
@@ -32,6 +33,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case "glb", "gltf": .gltf
         case "obj": .obj
         case "stl": .stl
+        case "ply": .ply
         case "dwg": .dwg
         default: .step
         }
@@ -47,6 +49,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .gltf: "glTF / GLB 三维网格"
         case .obj: "Wavefront OBJ"
         case .stl: "STL 增材网格"
+        case .ply: "PLY 网格或点云"
         case .dwg: "AutoCAD DWG 图纸"
         }
     }
@@ -55,6 +58,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         switch self {
         case .step, .iges, .brep: "cube.transparent"
         case .gltf, .obj, .stl: "skew"
+        case .ply: "point.3.connected.trianglepath.dotted"
         case .dwg: "doc.plaintext"
         }
     }
@@ -67,6 +71,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .gltf: .teal
         case .obj: .orange
         case .stl: .purple
+        case .ply: .green
         case .dwg: .mint
         }
     }
@@ -223,7 +228,7 @@ private final class ViewportContextMenuCoordinator: NSObject {
 @MainActor
 @Observable
 final class WorkspaceModel {
-    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "iges", "igs", "brep"]
+    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "ply", "iges", "igs", "brep"]
 
     let id = UUID()
     let viewportBridge = ViewportBridge()
@@ -261,6 +266,7 @@ final class WorkspaceModel {
     var isMeasuring = false
     var importedDimensions: [ImportedDimension] = []
     var triangleCount = 0
+    var pointCount = 0
     var edgeSegmentCount = 0
     var lineSegmentCount = 0
     var copiedFeedback = false
@@ -413,6 +419,7 @@ final class WorkspaceModel {
         dimensionZ = 0
         dimensionUnit = ""
         triangleCount = 0
+        pointCount = 0
         edgeSegmentCount = 0
         lineSegmentCount = 0
         viewportBridge.viewport?.clear()
@@ -467,6 +474,7 @@ final class WorkspaceModel {
         hasReferenceGeometry = mesh.hasReferenceGeometry
         hasEdges = mesh.edges != nil
         triangleCount = mesh.triangleCount
+        pointCount = mesh.pointCount
         edgeSegmentCount = mesh.edgeSegmentCount
         lineSegmentCount = mesh.lineSegmentCount
         importedDimensions = mesh.importedDimensions

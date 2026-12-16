@@ -448,7 +448,7 @@ struct LiquidGlassEmptyStage: View {
             VStack(spacing: 6) {
                 Text(isError ? "无法打开模型" : "打开三维模型")
                     .font(.title2.weight(.semibold))
-                Text(model.loadError ?? "将 STEP、IGES、GLB、OBJ、STL、BREP 或 DWG 文件拖入窗口，或点击下方按钮多选打开。")
+                Text(model.loadError ?? "将 STEP、IGES、GLB、OBJ、STL、PLY、BREP 或 DWG 文件拖入窗口，或点击下方按钮多选打开。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -457,7 +457,7 @@ struct LiquidGlassEmptyStage: View {
 
             if !isError {
                 HStack(spacing: 6) {
-                    ForEach(["STEP", "IGES", "GLB", "OBJ", "STL", "DWG"], id: \.self) { label in
+                    ForEach(["STEP", "IGES", "GLB", "OBJ", "STL", "PLY", "DWG"], id: \.self) { label in
                         Text(label)
                             .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                             .foregroundStyle(.secondary)

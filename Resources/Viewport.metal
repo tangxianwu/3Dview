@@ -96,6 +96,23 @@ fragment half4 surfaceFragment(Surface input [[stage_in]], bool front [[front_fa
     return half4(half3(lit), 1.0);
 }
 
+struct PointSample {
+    float4 position [[position]];
+    float size [[point_size]];
+    float3 color;
+};
+
+vertex PointSample pointVertex(uint index [[vertex_id]],
+                               const device Vertex *vertices [[buffer(0)]],
+                               constant Camera &camera [[buffer(1)]]) {
+    const Vertex input = vertices[index];
+    return {project(input.position, camera), 3.0, input.color};
+}
+
+fragment half4 pointFragment(PointSample input [[stage_in]]) {
+    return half4(half3(input.color), 1.0);
+}
+
 vertex float4 edgeVertex(uint index [[vertex_id]],
                          const device packed_float3 *vertices [[buffer(0)]],
                          constant Camera &camera [[buffer(1)]]) {

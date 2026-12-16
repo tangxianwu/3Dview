@@ -53,6 +53,8 @@ cp "$project/Resources/FreeType-LICENSE.txt" "$bundle/Resources/Licenses/"
 roots=(TKDESTEP TKDEIGES TKXSBase TKDEGLTF TKDEOBJ TKDESTL TKXCAF TKRWMesh TKMesh TKBRep TKTopAlgo TKG3d TKMath TKLCAF TKernel)
 xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 -isystem "$occt/include/opencascade" \
     -c "$project/Sources/STEPImport.cpp" -o "$staging/STEPImport.o"
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 \
+    -c "$project/Sources/PLYImport.cpp" -o "$staging/PLYImport.o"
 /usr/bin/python3 "$project/bundle-libraries.py" "$deps_dir" "$frameworks" "${roots[@]}"
 
 links=()
@@ -64,7 +66,7 @@ xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 -O \
     "$project/Sources/App.swift" "$project/Sources/Models.swift" "$project/Sources/Viewport.swift" \
     "$project/Sources/DWGImport.swift" "$project/Sources/LiquidGlassComponents.swift" \
     "$project/Sources/WorkspaceView.swift" \
-    "$staging/STEPImport.o" "${links[@]}" \
+    "$staging/STEPImport.o" "$staging/PLYImport.o" "${links[@]}" \
     -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$bundle/MacOS/3Dview"
 
 cp "$occt"/share/doc/opencascade/{LICENSE_LGPL_21.txt,OCCT_LGPL_EXCEPTION.txt} "$bundle/Resources/Licenses/"
