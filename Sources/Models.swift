@@ -23,6 +23,8 @@ enum ModelFormat: String, CaseIterable, Sendable {
     case obj = "OBJ"
     case stl = "STL"
     case ply = "PLY"
+    case sldprt = "SLDPRT"
+    case slddrw = "SLDDRW"
     case dwg = "DWG"
 
     static func from(url: URL) -> ModelFormat {
@@ -34,6 +36,8 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case "obj": .obj
         case "stl": .stl
         case "ply": .ply
+        case "sldprt": .sldprt
+        case "slddrw": .slddrw
         case "dwg": .dwg
         default: .step
         }
@@ -50,16 +54,18 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .obj: "Wavefront OBJ"
         case .stl: "STL 增材网格"
         case .ply: "PLY 网格或点云"
+        case .sldprt: "SOLIDWORKS 零件"
+        case .slddrw: "SOLIDWORKS 工程图"
         case .dwg: "AutoCAD DWG 图纸"
         }
     }
 
     var symbolName: String {
         switch self {
-        case .step, .iges, .brep: "cube.transparent"
+        case .step, .iges, .brep, .sldprt: "cube.transparent"
         case .gltf, .obj, .stl: "skew"
         case .ply: "point.3.connected.trianglepath.dotted"
-        case .dwg: "doc.plaintext"
+        case .dwg, .slddrw: "doc.plaintext"
         }
     }
 
@@ -72,7 +78,8 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .obj: .orange
         case .stl: .purple
         case .ply: .green
-        case .dwg: .mint
+        case .dwg, .slddrw: .mint
+        case .sldprt: .blue
         }
     }
 }
@@ -228,7 +235,7 @@ private final class ViewportContextMenuCoordinator: NSObject {
 @MainActor
 @Observable
 final class WorkspaceModel {
-    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "ply", "iges", "igs", "brep"]
+    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "ply", "iges", "igs", "brep", "sldprt", "slddrw"]
 
     let id = UUID()
     let viewportBridge = ViewportBridge()
@@ -239,6 +246,7 @@ final class WorkspaceModel {
     var quickLookURL: URL?
 
     var hasModel = false
+    var drawingSheets: [SolidWorksSheet] = []
     var loadError: String?
     var renderNotice: String?
     var isNoticeDismissed = false
@@ -278,7 +286,12 @@ final class WorkspaceModel {
         let showsReferences: Bool
     }
 
-    @ObservationIgnored private var meshes: [LoadKey: RenderMesh] = [:]
+    private enum LoadedFile {
+        case mesh(RenderMesh)
+        case drawing([SolidWorksSheet])
+    }
+
+    @ObservationIgnored private var loadedFiles: [LoadKey: LoadedFile] = [:]
     @ObservationIgnored private var reading: LoadKey?
     @ObservationIgnored private var discardCurrentRead = false
 
@@ -321,7 +334,7 @@ final class WorkspaceModel {
     }
 
     var isLoading: Bool {
-        selectedID != nil && !hasModel && loadError == nil
+        selectedID != nil && !hasModel && drawingSheets.isEmpty && loadError == nil
     }
 
     var visibleNotice: String? {
@@ -380,7 +393,7 @@ final class WorkspaceModel {
 
     func reloadFile(_ url: URL) {
         let standardized = url.standardizedFileURL
-        removeCachedMeshes(for: [standardized])
+        removeCachedFiles(for: [standardized])
         if standardized == selectedID {
             displaySelectedFile()
         } else {
@@ -388,16 +401,16 @@ final class WorkspaceModel {
         }
     }
 
-    private func removeCachedMeshes(for urls: Set<URL>) {
-        meshes = meshes.filter { !urls.contains($0.key.url) }
+    private func removeCachedFiles(for urls: Set<URL>) {
+        loadedFiles = loadedFiles.filter { !urls.contains($0.key.url) }
         if let reading, urls.contains(reading.url) { discardCurrentRead = true }
     }
 
     private func displaySelectedFile() {
         guard let selectedID else { return }
         let key = LoadKey(url: selectedID, showsReferences: showsReferenceGeometry)
-        if let mesh = meshes[key] {
-            display(mesh, from: selectedID)
+        if let file = loadedFiles[key] {
+            display(file, from: selectedID)
         } else {
             clearViewportState()
             startReadingIfNeeded()
@@ -406,6 +419,7 @@ final class WorkspaceModel {
 
     private func clearViewportState() {
         hasModel = false
+        drawingSheets = []
         hasReferenceGeometry = false
         hasEdges = false
         loadError = nil
@@ -427,12 +441,13 @@ final class WorkspaceModel {
     }
 
     func startReadingIfNeeded() {
-        guard !hasModel, loadError == nil, let url = selectedID,
+        guard !hasModel, drawingSheets.isEmpty, loadError == nil, let url = selectedID,
               let device = viewportBridge.viewport?.device else { return }
+        let drawing = ModelFormat.from(url: url) == .slddrw
 
         let key = LoadKey(url: url, showsReferences: showsReferenceGeometry)
-        if let mesh = meshes[key] {
-            display(mesh, from: url)
+        if let file = loadedFiles[key] {
+            display(file, from: url)
             return
         }
         guard reading == nil else { return }
@@ -440,9 +455,16 @@ final class WorkspaceModel {
         reading = key
         discardCurrentRead = false
         Task {
-            let result: Result<RenderMesh, any Error>
+            let result: Result<LoadedFile, any Error>
             do {
-                result = .success(try await RenderMesh.load(url, device: device, showReferences: key.showsReferences))
+                if drawing {
+                    let sheets = try await SolidWorksImport.loadDrawing(url)
+                    guard !sheets.isEmpty else { throw ModelError(message: "工程图没有可显示的图页。") }
+                    result = .success(.drawing(sheets))
+                } else {
+                    let mesh = try await RenderMesh.load(url, device: device, showReferences: key.showsReferences)
+                    result = .success(.mesh(mesh))
+                }
             } catch {
                 result = .failure(error)
             }
@@ -451,17 +473,28 @@ final class WorkspaceModel {
                 startReadingIfNeeded()
                 return
             }
-            if case .success(let mesh) = result { meshes[key] = mesh }
+            if case .success(let file) = result { loadedFiles[key] = file }
             guard selectedID == url, showsReferenceGeometry == key.showsReferences else {
                 startReadingIfNeeded()
                 return
             }
             switch result {
-            case .success(let mesh):
-                display(mesh, from: url)
+            case .success(let file):
+                display(file, from: url)
             case .failure(let error):
                 loadError = error.localizedDescription
             }
+        }
+    }
+
+    private func display(_ file: LoadedFile, from url: URL) {
+        switch file {
+        case .mesh(let mesh):
+            drawingSheets = []
+            display(mesh, from: url)
+        case .drawing(let sheets):
+            clearViewportState()
+            drawingSheets = sheets
         }
     }
 
@@ -522,7 +555,7 @@ final class WorkspaceModel {
         }
 
         items.removeAll { ids.contains($0.id) }
-        removeCachedMeshes(for: ids)
+        removeCachedFiles(for: ids)
         if nextSelection != selectedID {
             selectFile(nextSelection)
         }
@@ -552,7 +585,7 @@ final class WorkspaceModel {
         let snapshotItems = items
         let snapshotSelection = selectedID
         items.removeAll()
-        removeCachedMeshes(for: Set(snapshotItems.map(\.id)))
+        removeCachedFiles(for: Set(snapshotItems.map(\.id)))
         selectFile(nil)
         registerSnapshotUndo(
             previousItems: snapshotItems,
@@ -570,7 +603,7 @@ final class WorkspaceModel {
             let currentItems = target.items
             let currentSelection = target.selectedID
             target.items = previousItems
-            target.removeCachedMeshes(for: Set(currentItems.map(\.id)).subtracting(previousItems.map(\.id)))
+            target.removeCachedFiles(for: Set(currentItems.map(\.id)).subtracting(previousItems.map(\.id)))
             if currentSelection != previousSelection {
                 target.selectFile(previousSelection)
             }

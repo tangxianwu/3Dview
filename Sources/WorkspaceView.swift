@@ -830,12 +830,17 @@ private struct CenterViewportOverlay: View {
             }
 
             VStack(spacing: 0) {
-                Spacer()
-                if !model.hasModel && !model.isLoading {
-                    LiquidGlassEmptyStage(model: model)
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                if !model.drawingSheets.isEmpty {
+                    SolidWorksDrawingView(sheets: model.drawingSheets)
+                        .id(model.selectedID)
+                } else {
+                    Spacer()
+                    if !model.hasModel && !model.isLoading {
+                        LiquidGlassEmptyStage(model: model)
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                    }
+                    Spacer()
                 }
-                Spacer()
             }
             .frame(maxWidth: .infinity)
             .background { CanvasCursorRegion(bridge: model.viewportBridge) }

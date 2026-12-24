@@ -8,6 +8,7 @@
 | --- | --- |
 | STEP / STP、IGES / IGS、BREP | CAD 曲面和实体 |
 | GLB / glTF | 静态网格、场景节点位置和材质基础色；带外部缓冲区的 glTF 需保留配套文件 |
+| SLDPRT、SLDDRW | 本地查看 SOLIDWORKS 零件和工程图。支持切换可读取的图纸页，部分文件仅显示已保存的预览 |
 | PLY | ASCII 和两种字节序的二进制网格及点云，支持读取顶点 RGB 颜色 |
 | OBJ、STL | 静态网格，OBJ 一并读取同目录 MTL 的基础色；STL 支持文本和二进制 |
 | DWG | 模型空间的常见线条、圆弧、多段线、3D 面和网格；包含 ACIS 实体时会提示查看范围 |
@@ -37,14 +38,14 @@ GLB/glTF 的贴图、动画和蒙皮暂未显示。DWG 内的 ACIS 实体、布�
 
 ## 从源码构建
 
-在 Apple 芯片 Mac 上准备 macOS 26 或更新版本的 Swift 工具链（Xcode 或 Command Line Tools），然后运行：
+在 Apple 芯片 Mac 上准备 macOS 26 或更新版本的 Swift 工具链（Xcode 或 Command Line Tools）、Rust 1.89 或更新版本和 CMake 3.20 或更新版本（也可由 uvx 启动 CMake），然后运行：
 
 ```sh
 ./build.sh
 open build/3Dview.app
 ```
 
-构建脚本校验并封装 Open CASCADE 和 LibreDWG，生成 arm64 应用并进行本地签名。界面采用 SwiftUI（macOS 26 Liquid Glass）与 AppKit 混合架构，三维视口使用 Metal。第三方许可随应用存放在 `Contents/Resources/Licenses`。
+构建脚本校验并封装 Open CASCADE、LibreDWG 和 SolidWorks 文件读取组件，生成 arm64 应用并进行本地签名。界面采用 SwiftUI（macOS 26 Liquid Glass）与 AppKit 混合架构，三维视口使用 Metal。第三方许可随应用存放在 `Contents/Resources/Licenses`。
 
 运行 `./Tests/run.sh` 验证 STEP 工程尺寸、公差、两点测距、模型缓存和手动重载。传入一个可本地访问的模型文件路径，还可测量该文件首次打开和缓存切回的耗时。
 

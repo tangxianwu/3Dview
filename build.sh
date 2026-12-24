@@ -65,7 +65,8 @@ xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 -O \
     -import-objc-header "$project/Sources/STEPImport.h" \
     "$project/Sources/App.swift" "$project/Sources/Models.swift" "$project/Sources/Viewport.swift" \
     "$project/Sources/DWGImport.swift" "$project/Sources/LiquidGlassComponents.swift" \
-    "$project/Sources/WorkspaceView.swift" \
+    "$project/Sources/WorkspaceView.swift" "$project/Sources/SolidWorksImport.swift" \
+    "$project/Sources/SolidWorksDrawingView.swift" \
     "$staging/STEPImport.o" "$staging/PLYImport.o" "${links[@]}" \
     -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks -o "$bundle/MacOS/3Dview"
 
@@ -88,6 +89,8 @@ install_name_tool -change '@@HOMEBREW_CELLAR@@/libredwg/0.15/lib/libredwg.0.dyli
 codesign --force --sign - "$frameworks/libredwg.0.dylib"
 codesign --force --sign - "$bundle/Helpers/dwgread"
 cp "$libredwg/COPYING" "$bundle/Resources/Licenses/LibreDWG-COPYING"
+
+bash "$project/build-solidworks.sh" "$deps_dir/solidworks" "$bundle"
 
 codesign --force --sign - "$staging/3Dview.app"
 codesign --verify --deep --strict "$staging/3Dview.app"

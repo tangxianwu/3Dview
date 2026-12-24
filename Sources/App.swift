@@ -223,7 +223,7 @@ private struct SettingsView: View {
             }
 
             Section("支持的三维格式") {
-                Text("STEP / STP · IGES / IGS · BREP · GLB / glTF · OBJ · STL · PLY · DWG")
+                Text("STEP / STP · IGES / IGS · BREP · GLB / glTF · OBJ · STL · PLY · DWG · SLDPRT · SLDDRW")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -41,7 +41,7 @@ OBJ
 /usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier local.stepview.viewer.measurement-tests' "$app/Contents/Info.plist"
 xcrun swiftc -swift-version 6 -target arm64-apple-macosx26.0 -O \
     -import-objc-header Sources/STEPImport.h \
-    Tests/MeasurementChecks.swift Sources/Models.swift Sources/Viewport.swift Sources/DWGImport.swift \
+    Tests/MeasurementChecks.swift Sources/Models.swift Sources/Viewport.swift Sources/DWGImport.swift Sources/SolidWorksImport.swift \
     "$testing/STEPImport.o" "$testing/PLYImport.o" "${links[@]}" -lc++ -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
     -o "$app/Contents/MacOS/3Dview"
 codesign --force --sign - "$app"

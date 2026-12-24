@@ -129,6 +129,14 @@ struct RenderMesh {
                                  showReferences: Bool = false) async throws -> sending RenderMesh {
         let type = url.pathExtension.lowercased()
         if type == "dwg" { return try DWGImport.load(url, device: device) }
+        if type == "sldprt" {
+            let directory = try SolidWorksImport.makeWorkingDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let converted = try SolidWorksImport.preparePart(url, in: directory)
+            var mesh = try await load(converted, device: device, showReferences: showReferences)
+            mesh.notice = "SOLIDWORKS 转换预览。部分特征或曲面可能缺失。"
+            return mesh
+        }
         var message = [CChar](repeating: 0, count: 512)
         let result = url.withUnsafeFileSystemRepresentation { path in
             path.flatMap {
