@@ -8,8 +8,8 @@
     <key>CFBundleExecutable</key><string>3Dview</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>14</string>
-    <key>CFBundleShortVersionString</key><string>1.4.0</string>
+    <key>CFBundleVersion</key><string>15</string>
+    <key>CFBundleShortVersionString</key><string>1.4.1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
@@ -31,12 +31,19 @@
                 <string>org.khronos.glb</string><string>org.khronos.gltf</string>
                 <string>public.geometry-definition-format</string><string>public.standard-tesselated-geometry-format</string><string>public.polygon-file-format</string>
                 <string>local.stepview.dwg</string><string>local.stepview.iges</string><string>local.stepview.brep</string>
-                <string>local.stepview.sldprt</string><string>local.stepview.slddrw</string>
+                <string>local.stepview.sldprt</string><string>local.stepview.sldasm</string><string>local.stepview.slddrw</string>
             </array>
         </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
     <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>local.stepview.sldasm</string>
+            <key>UTTypeDescription</key><string>SOLIDWORKS Assembly</string>
+            <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+            <key>UTTypeTagSpecification</key>
+            <dict><key>public.filename-extension</key><array><string>sldasm</string></array></dict>
+        </dict>
         <dict>
             <key>UTTypeIdentifier</key><string>local.stepview.slddrw</string>
             <key>UTTypeDescription</key><string>SOLIDWORKS Drawing</string>

@@ -29,3 +29,18 @@ pinned in build.sh; only their Mach-O loader paths are relocated.
 Corresponding GNU source: https://ftp.gnu.org/gnu/libredwg/libredwg-0.15.tar.gz
 Source SHA-256: 5e6ffef2d680079e25029a88058ca8a1ccae735924ce0bc576331107da740fe6
 Homebrew build recipe: https://github.com/Homebrew/homebrew-core/blob/HEAD/Formula/lib/libredwg.rb
+
+OpenSW (922fc988f98a20496a82b4551c307fbea54fe3ef) — AGPL-3.0-only
+https://github.com/cehaho/OpenSW/tree/922fc988f98a20496a82b4551c307fbea54fe3ef
+3Dview launches opensw-view as a separate command-line process and opens its
+SVG and STL exports. OpenSW-source contains the upstream source, the patch
+for Chinese drawing view names, olefile source, the AGPL-licensed converter
+command, and its build script.
+To rebuild the converter on Apple silicon with uv available, create
+Contents/Helpers and Contents/Resources/Licenses in a staging directory,
+then run: bash build-opensw.sh CACHE_DIR STAGING_DIR/Contents
+The executable includes olefile 0.47 and CPython 3.12.16 and is packaged
+with PyInstaller 6.19.0. Their license texts are in this directory.
+https://github.com/decalage2/olefile/tree/v0.47
+https://github.com/python/cpython/tree/v3.12.16
+https://github.com/pyinstaller/pyinstaller/tree/v6.19.0

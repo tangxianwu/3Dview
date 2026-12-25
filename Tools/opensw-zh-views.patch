@@ -1,0 +1,21 @@
+--- a/sldprt/drawing.py
++++ b/sldprt/drawing.py
+@@ -1136,6 +1136,18 @@
+     """
+     ordre = _ordre_des_noms(defn, feuilles, frozenset())
+     if len(ordre) < n_vues:
++        # Prefer the Chinese default view names to other named objects that
++        # share the same class prefix in localized SolidWorks saves.
++        chinois = {
++            lu[0]
++            for m in re.finditer(re.escape(UTF16), defn)
++            if (lu := _cstring(defn, m.start()))
++            and re.fullmatch(r"工程图视图[0-9]+", lu[0])
++        }
++        if chinois:
++            localise = _ordre_des_noms(defn, feuilles, chinois)
++            if len(localise) == n_vues:
++                return localise
+         autre = _ordre_des_noms(defn, feuilles, _vues_par_classe(defn))
+         if len(autre) > len(ordre):
+             return autre

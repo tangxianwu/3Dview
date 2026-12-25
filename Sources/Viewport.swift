@@ -115,7 +115,7 @@ struct RenderMesh {
     var lineVertexCount = 0
     let dimensions: SIMD3<Double>
     let halfExtents: SIMD3<Float>
-    let dimensionUnit: String
+    var dimensionUnit: String
     var notice: String? = nil
     var hasReferenceGeometry = false
     var importedDimensions: [ImportedDimension] = []
@@ -129,6 +129,17 @@ struct RenderMesh {
                                  showReferences: Bool = false) async throws -> sending RenderMesh {
         let type = url.pathExtension.lowercased()
         if type == "dwg" { return try DWGImport.load(url, device: device) }
+        if type == "sldasm" {
+            let directory = try SolidWorksImport.makeWorkingDirectory()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let assembly = try SolidWorksImport.prepareAssembly(url, in: directory)
+            var mesh = try await load(assembly.file, device: device)
+            mesh.dimensionUnit = "mm"
+            mesh.notice = assembly.missing > 0
+                ? "装配体显示已保存的网格。\(assembly.missing) 个可见零部件缺少可读取的网格。"
+                : "装配体显示已保存的网格。"
+            return mesh
+        }
         if type == "sldprt" {
             let directory = try SolidWorksImport.makeWorkingDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -1063,13 +1074,49 @@ final class AxisView: NSView {
         return self
     }
 
-    private func projectedAxes() -> [(label: String, view: StandardView, direction: SIMD3<Float>, color: NSColor)] {
+    private enum AxisLetter {
+        case x, y, z
+
+        var strokes: [[NSPoint]] {
+            switch self {
+            case .x:
+                [[NSPoint(x: -1, y: -1), NSPoint(x: 1, y: 1)],
+                 [NSPoint(x: -1, y: 1), NSPoint(x: 1, y: -1)]]
+            case .y:
+                [[NSPoint(x: -1, y: 1), .zero, NSPoint(x: 1, y: 1)],
+                 [.zero, NSPoint(x: 0, y: -1)]]
+            case .z:
+                [[NSPoint(x: -1, y: 1), NSPoint(x: 1, y: 1),
+                  NSPoint(x: -1, y: -1), NSPoint(x: 1, y: -1)]]
+            }
+        }
+
+        func draw(center: NSPoint, highlighted: Bool) {
+            let halfWidth: CGFloat = highlighted ? 2.8 : 2.4
+            let halfHeight: CGFloat = highlighted ? 3.5 : 3.1
+            let path = NSBezierPath()
+            for stroke in strokes {
+                for (index, point) in stroke.enumerated() {
+                    let destination = NSPoint(x: center.x + point.x * halfWidth,
+                                              y: center.y + point.y * halfHeight)
+                    if index == 0 { path.move(to: destination) }
+                    else { path.line(to: destination) }
+                }
+            }
+            path.lineWidth = highlighted ? 1.6 : 1.35
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            path.stroke()
+        }
+    }
+
+    private func projectedAxes() -> [(label: AxisLetter, view: StandardView, direction: SIMD3<Float>, color: NSColor)] {
         guard let viewport else { return [] }
         let rotation = viewport.orientation.inverse
-        let defs: [(String, StandardView, SIMD3<Float>, NSColor)] = [
-            ("X", .right, SIMD3(1, 0, 0), .systemRed),
-            ("Y", .back, SIMD3(0, 1, 0), .systemGreen),
-            ("Z", .top, SIMD3(0, 0, 1), .systemBlue)
+        let defs: [(AxisLetter, StandardView, SIMD3<Float>, NSColor)] = [
+            (.x, .right, SIMD3(1, 0, 0), .systemRed),
+            (.y, .back, SIMD3(0, 1, 0), .systemGreen),
+            (.z, .top, SIMD3(0, 0, 1), .systemBlue)
         ]
         return defs.map { ($0.0, $0.1, rotation.act($0.2), $0.3) }
             .sorted { $0.2.z < $1.2.z }
@@ -1144,15 +1191,8 @@ final class AxisView: NSView {
             )).fill()
 
             if abs(x) + abs(y) > 0.22 || isHovered {
-                let text = NSAttributedString(string: entry.label, attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: isHovered ? 9.5 : 8.5, weight: .bold),
-                    .foregroundColor: strokeColor
-                ])
-                let size = text.size()
-                text.draw(at: NSPoint(
-                    x: origin.x + 19.5 * x - size.width / 2,
-                    y: origin.y + 19.5 * y - size.height / 2
-                ))
+                let labelCenter = NSPoint(x: origin.x + 19.5 * x, y: origin.y + 19.5 * y)
+                entry.label.draw(center: labelCenter, highlighted: isHovered)
             }
         }
 

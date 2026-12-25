@@ -448,7 +448,7 @@ struct LiquidGlassEmptyStage: View {
             VStack(spacing: 6) {
                 Text(isError ? "无法打开模型" : "打开三维模型")
                     .font(.title2.weight(.semibold))
-                Text(model.loadError ?? "将 STEP、IGES、GLB、OBJ、STL、PLY、BREP、DWG、SLDPRT 或 SLDDRW 文件拖入窗口，或点击下方按钮多选打开。")
+                Text(model.loadError ?? "将 STEP、IGES、GLB、OBJ、STL、PLY、BREP、DWG、SLDPRT、SLDASM 或 SLDDRW 文件拖入窗口，或点击下方按钮多选打开。")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

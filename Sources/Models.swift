@@ -24,6 +24,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
     case stl = "STL"
     case ply = "PLY"
     case sldprt = "SLDPRT"
+    case sldasm = "SLDASM"
     case slddrw = "SLDDRW"
     case dwg = "DWG"
 
@@ -37,6 +38,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case "stl": .stl
         case "ply": .ply
         case "sldprt": .sldprt
+        case "sldasm": .sldasm
         case "slddrw": .slddrw
         case "dwg": .dwg
         default: .step
@@ -55,6 +57,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .stl: "STL 增材网格"
         case .ply: "PLY 网格或点云"
         case .sldprt: "SOLIDWORKS 零件"
+        case .sldasm: "SOLIDWORKS 装配体"
         case .slddrw: "SOLIDWORKS 工程图"
         case .dwg: "AutoCAD DWG 图纸"
         }
@@ -63,6 +66,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
     var symbolName: String {
         switch self {
         case .step, .iges, .brep, .sldprt: "cube.transparent"
+        case .sldasm: "cube"
         case .gltf, .obj, .stl: "skew"
         case .ply: "point.3.connected.trianglepath.dotted"
         case .dwg, .slddrw: "doc.plaintext"
@@ -79,7 +83,7 @@ enum ModelFormat: String, CaseIterable, Sendable {
         case .stl: .purple
         case .ply: .green
         case .dwg, .slddrw: .mint
-        case .sldprt: .blue
+        case .sldprt, .sldasm: .blue
         }
     }
 }
@@ -235,7 +239,7 @@ private final class ViewportContextMenuCoordinator: NSObject {
 @MainActor
 @Observable
 final class WorkspaceModel {
-    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "ply", "iges", "igs", "brep", "sldprt", "slddrw"]
+    static let supportedExtensions = ["step", "stp", "dwg", "glb", "gltf", "obj", "stl", "ply", "iges", "igs", "brep", "sldprt", "sldasm", "slddrw"]
 
     let id = UUID()
     let viewportBridge = ViewportBridge()

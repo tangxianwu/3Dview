@@ -8,7 +8,9 @@
 | --- | --- |
 | STEP / STP、IGES / IGS、BREP | CAD 曲面和实体 |
 | GLB / glTF | 静态网格、场景节点位置和材质基础色；带外部缓冲区的 glTF 需保留配套文件 |
-| SLDPRT、SLDDRW | 本地查看 SOLIDWORKS 零件和工程图。支持切换可读取的图纸页，部分文件仅显示已保存的预览 |
+| SLDPRT | 本地查看 SOLIDWORKS 零件的三维预览 |
+| SLDASM | 按保存时的零部件位置显示装配网格，可从同一文件夹内匹配的 SLDPRT 补读已保存的网格，缺少可见部件时提示 |
+| SLDDRW | 用 SVG 显示图纸线条、视图边线和尺寸标注，支持图纸页切换、缩放和适合窗口。缺少可读取矢量数据时可显示已保存的预览 |
 | PLY | ASCII 和两种字节序的二进制网格及点云，支持读取顶点 RGB 颜色 |
 | OBJ、STL | 静态网格，OBJ 一并读取同目录 MTL 的基础色；STL 支持文本和二进制 |
 | DWG | 模型空间的常见线条、圆弧、多段线、3D 面和网格；包含 ACIS 实体时会提示查看范围 |
@@ -38,7 +40,7 @@ GLB/glTF 的贴图、动画和蒙皮暂未显示。DWG 内的 ACIS 实体、布�
 
 ## 从源码构建
 
-在 Apple 芯片 Mac 上准备 macOS 26 或更新版本的 Swift 工具链（Xcode 或 Command Line Tools）、Rust 1.89 或更新版本和 CMake 3.20 或更新版本（也可由 uvx 启动 CMake），然后运行：
+在 Apple 芯片 Mac 上准备 macOS 26 或更新版本的 Swift 工具链（Xcode 或 Command Line Tools）、Rust 1.89 或更新版本和 uv。CMake 3.20 或更新版本可用本机安装的版本，也可由 uvx 启动。然后运行如下命令。
 
 ```sh
 ./build.sh

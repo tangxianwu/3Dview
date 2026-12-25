@@ -91,6 +91,7 @@ codesign --force --sign - "$bundle/Helpers/dwgread"
 cp "$libredwg/COPYING" "$bundle/Resources/Licenses/LibreDWG-COPYING"
 
 bash "$project/build-solidworks.sh" "$deps_dir/solidworks" "$bundle"
+bash "$project/build-opensw.sh" "$deps_dir/solidworks" "$bundle"
 
 codesign --force --sign - "$staging/3Dview.app"
 codesign --verify --deep --strict "$staging/3Dview.app"

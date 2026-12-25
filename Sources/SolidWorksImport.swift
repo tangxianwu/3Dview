@@ -2,8 +2,8 @@ import Foundation
 
 struct SolidWorksSheet: Identifiable, Sendable {
     let id: Int
-    let data: Data
-    let isPreview: Bool
+    let vector: Data?
+    let preview: Data?
 }
 
 enum SolidWorksImport {
@@ -14,18 +14,53 @@ enum SolidWorksImport {
         return step
     }
 
+    static func prepareAssembly(_ url: URL, in directory: URL) throws -> (file: URL, missing: Int) {
+        try run("opensw-view", arguments: ["assembly", url.path, directory.path],
+                error: "无法读取此 SolidWorks 装配体。文件可能没有保存可用的装配显示网格。")
+        let missing = readCount("missing.txt", in: directory) ?? 0
+        return (directory.appendingPathComponent("assembly.stl"), missing)
+    }
+
     @concurrent static func loadDrawing(_ url: URL) async throws -> [SolidWorksSheet] {
         let directory = try makeWorkingDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        try run("swdrawing", arguments: [url.path, directory.path],
-                error: "无法读取此 SolidWorks 工程图。文件可能没有可用的图页缓存。")
+        let unreadable = "无法读取此 SolidWorks 工程图。文件可能没有可用的图页缓存。"
+        let converted = (try? run("opensw-view", arguments: ["drawing", url.path, directory.path],
+                                  error: unreadable)) != nil
+        var pages = converted ? try readSheets(in: directory) : []
+        if pages.isEmpty || pages.count < (readCount("sheet-count.txt", in: directory) ?? 0) {
+            let fallback = directory.appendingPathComponent("fallback", isDirectory: true)
+            try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: false)
+            if (try? run("swdrawing", arguments: [url.path, fallback.path], error: unreadable)) != nil {
+                let vectorIndices = Set(pages.map(\.id))
+                pages += try readSheets(in: fallback).filter { !vectorIndices.contains($0.id) }
+            }
+        }
+        guard !pages.isEmpty else { throw ModelError(message: unreadable) }
+        return pages.sorted { $0.id < $1.id }
+    }
+
+    private static func readCount(_ filename: String, in directory: URL) -> Int? {
+        guard let text = try? String(contentsOf: directory.appendingPathComponent(filename), encoding: .utf8)
+        else { return nil }
+        return Int(text)
+    }
+
+    private static func readSheets(in directory: URL) throws -> [SolidWorksSheet] {
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-        return try files.compactMap { file -> SolidWorksSheet? in
+        var pages: [Int: (vector: Data?, preview: Data?)] = [:]
+        for file in files {
             let ext = file.pathExtension
             guard ext == "svg" || ext == "png",
-                  let number = Int(file.deletingPathExtension().lastPathComponent) else { return nil }
-            return SolidWorksSheet(id: number, data: try Data(contentsOf: file), isPreview: ext == "png")
-        }.sorted { $0.id < $1.id }
+                  let number = Int(file.deletingPathExtension().lastPathComponent) else { continue }
+            let data = try Data(contentsOf: file)
+            if ext == "svg" {
+                pages[number, default: (nil, nil)].vector = data
+            } else {
+                pages[number, default: (nil, nil)].preview = data
+            }
+        }
+        return pages.map { SolidWorksSheet(id: $0.key, vector: $0.value.vector, preview: $0.value.preview) }
     }
 
     static func makeWorkingDirectory() throws -> URL {
