@@ -97,12 +97,13 @@ def index_parts(root: Path, names: set[str]) -> dict[str, list[Path]]:
     return parts
 
 
-def choose_reference(component: Composant, root: Path, parts: dict[str, list[Path]]) -> Path | None:
-    matches = parts.get(filename_key(component.fichier), [])
+def choose_reference(name: str, reference_path: str, root: Path,
+                     parts: dict[str, list[Path]]) -> Path | None:
+    matches = parts.get(filename_key(name), [])
     if len(matches) <= 1:
         return next(iter(matches), None)
 
-    reference = PureWindowsPath(component.reference_path)
+    reference = PureWindowsPath(reference_path)
     reference_tail = tuple(filename_key(p) for p in reference.parts if p != reference.anchor)
     def rank(path: Path) -> tuple[int, bool]:
         tail = tuple(filename_key(p) for p in path.relative_to(root).parts)
@@ -123,6 +124,8 @@ def fill_missing_parts(visible: list[Composant], directory: Path,
                        scratch: Path | None = None) -> None:
     missing = [component for component in visible if not component.faces]
     names = {filename_key(c.fichier) for c in missing if Path(c.fichier).suffix.lower() == ".sldprt"}
+    names.update(filename_key(PureWindowsPath(ref).name) for c in missing for ref in c.parent_references
+                 if PureWindowsPath(ref).suffix.lower() == ".sldasm")
     if not names:
         return
     roots = dict.fromkeys(root for root in (reference_root, directory) if root is not None)
@@ -131,13 +134,48 @@ def fill_missing_parts(visible: list[Composant], directory: Path,
     cache = {}
     for component in missing:
         for root, parts in indices:
-            match = choose_reference(component, root, parts)
+            match = choose_reference(component.fichier, component.reference_path, root, parts)
             if match is None:
                 continue
             key = (match, component.configuration)
             if key not in cache:
                 cache[key] = part_faces(*key, helpers=helpers, scratch=scratch)
             component.faces = cache[key]
+            if component.faces:
+                break
+    fill_from_subassemblies([component for component in missing if not component.faces], indices)
+
+
+def fill_from_subassemblies(missing: list[Composant],
+                            indices: list[tuple[Path, dict[str, list[Path]]]]) -> None:
+    donors = {}
+    for component in missing:
+        if not component.reference_path:
+            continue
+        names = component.nom.split("/")
+        for depth, reference in reversed(list(enumerate(component.parent_references))):
+            name = PureWindowsPath(reference).name
+            if not name.lower().endswith(".sldasm"):
+                continue
+            donor_key = ("/".join(names[depth + 1:]), filename_key(component.reference_path),
+                         component.configuration)
+            for root, parts in indices:
+                path = choose_reference(name, reference, root, parts)
+                if path is None:
+                    continue
+                if path not in donors:
+                    try:
+                        donor = read_assembly(path)
+                        donors[path] = {
+                            (part.nom, filename_key(part.reference_path), part.configuration): part.faces
+                            for part in donor.composants if part.faces and not part.supprime
+                        }
+                    except (AssemblyError, ContainerError, OSError, ValueError, ElementTree.ParseError, struct.error):
+                        donors[path] = {}
+                if faces := donors[path].get(donor_key):
+                    # Both records use part-local coordinates. Keep the target placement.
+                    component.faces = faces
+                    break
             if component.faces:
                 break
 

@@ -1,16 +1,35 @@
 --- a/sldprt/assembly.py
 +++ b/sldprt/assembly.py
-@@ -62,4 +62,5 @@
+@@ -62,4 +62,6 @@
      #: The part configuration the instance shows (``swConfigurationName``).
      configuration: str = ""
 +    reference_path: str = ""
++    parent_references: tuple[str, ...] = ()
 
      def placer(self, p) -> tuple[float, float, float]:
-@@ -157,5 +158,6 @@
+@@ -140,5 +142,5 @@
+     out: list[Composant] = []
+
+-    def descendre(modele, parent, prefixe, cache, supprime):
++    def descendre(modele, parent, prefixe, cache, supprime, references=()):
+         for ref in modele.findall(f"{NS}swReference"):
+             nom = f"{ref.get('swName')}-{ref.get('swReferenceNumber')}"
+@@ -148,14 +150,15 @@
+             c = cache or ref.get("swHidden") == "YES"
+             s = supprime or ref.get("swSuppressed") == "YES"
++            chemin = fichier.get("swPath", "") if fichier is not None else ""
+             if fichier is not None and fichier.get("swDocType") == "ASSEMBLY":
+                 sous = modele_de(fichier.get("id"))
+                 if sous is not None:
+-                    descendre(sous, matrice, f"{prefixe}{nom}/", c, s)
++                    descendre(sous, matrice, f"{prefixe}{nom}/", c, s, (*references, chemin))
+                     continue
+-            chemin = fichier.get("swPath", "") if fichier is not None else ""
+             out.append(Composant(
                  f"{prefixe}{nom}", PureWindowsPath(chemin).name, matrice, c, s,
                  hors_nomenclature=ref.get("swExcludeFromBOM") == "YES",
 -                configuration=ref.get("swConfigurationName") or ""))
 +                configuration=ref.get("swConfigurationName") or "",
-+                reference_path=chemin))
++                reference_path=chemin, parent_references=references))
 
      modele = modele_de(tete.get("id"))
