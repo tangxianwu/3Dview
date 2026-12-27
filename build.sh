@@ -91,6 +91,10 @@ codesign --force --sign - "$bundle/Helpers/dwgread"
 cp "$libredwg/COPYING" "$bundle/Resources/Licenses/LibreDWG-COPYING"
 
 bash "$project/build-solidworks.sh" "$deps_dir/solidworks" "$bundle"
+xcrun clang++ -std=c++17 -O2 -mmacosx-version-min=26.0 -isystem "$occt/include/opencascade" \
+    "$project/Tools/STEPToSTL.cpp" "${links[@]}" -Wl,-rpath,@executable_path/../Frameworks \
+    -o "$bundle/Helpers/step-to-stl"
+codesign --force --sign - "$bundle/Helpers/step-to-stl"
 bash "$project/build-opensw.sh" "$deps_dir/solidworks" "$bundle"
 
 codesign --force --sign - "$staging/3Dview.app"

@@ -117,6 +117,7 @@ struct RenderMesh {
     let halfExtents: SIMD3<Float>
     var dimensionUnit: String
     var notice: String? = nil
+    var missingAssemblyParts: [String] = []
     var hasReferenceGeometry = false
     var importedDimensions: [ImportedDimension] = []
     var pointCount = 0
@@ -126,18 +127,21 @@ struct RenderMesh {
     var lineSegmentCount: Int { lineVertexCount / 2 }
 
     @concurrent static func load(_ url: URL, device: any MTLDevice,
-                                 showReferences: Bool = false) async throws -> sending RenderMesh {
+                                 showReferences: Bool = false,
+                                 assemblyReferenceFolder: URL? = nil) async throws -> sending RenderMesh {
         let type = url.pathExtension.lowercased()
         if type == "dwg" { return try DWGImport.load(url, device: device) }
         if type == "sldasm" {
             let directory = try SolidWorksImport.makeWorkingDirectory()
             defer { try? FileManager.default.removeItem(at: directory) }
-            let assembly = try SolidWorksImport.prepareAssembly(url, in: directory)
+            let assembly = try SolidWorksImport.prepareAssembly(url, in: directory,
+                                                                referenceFolder: assemblyReferenceFolder)
             var mesh = try await load(assembly.file, device: device)
             mesh.dimensionUnit = "mm"
             mesh.notice = assembly.missing > 0
-                ? "装配体显示已保存的网格。\(assembly.missing) 个可见零部件缺少可读取的网格。"
-                : "装配体显示已保存的网格。"
+                ? "装配体中有 \(assembly.missing) 个可见零部件缺少可读取的几何。"
+                : "装配体显示为三维网格。"
+            mesh.missingAssemblyParts = assembly.missingParts
             return mesh
         }
         if type == "sldprt" {

@@ -14,11 +14,17 @@ enum SolidWorksImport {
         return step
     }
 
-    static func prepareAssembly(_ url: URL, in directory: URL) throws -> (file: URL, missing: Int) {
-        try run("opensw-view", arguments: ["assembly", url.path, directory.path],
-                error: "无法读取此 SolidWorks 装配体。文件可能没有保存可用的装配显示网格。")
+    static func prepareAssembly(_ url: URL, in directory: URL, referenceFolder: URL?)
+        throws -> (file: URL, missing: Int, missingParts: [String]) {
+        let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        var arguments = ["assembly", url.path, directory.path, "--helpers", helpers.path]
+        if let referenceFolder { arguments += ["--reference-folder", referenceFolder.path] }
+        try run("opensw-view", arguments: arguments,
+                error: "无法读取此 SolidWorks 装配体。可指定包含引用零件的文件夹后重试。")
         let missing = readCount("missing.txt", in: directory) ?? 0
-        return (directory.appendingPathComponent("assembly.stl"), missing)
+        let report = directory.appendingPathComponent("missing-parts.json")
+        let missingParts = (try? JSONDecoder().decode([String].self, from: Data(contentsOf: report))) ?? []
+        return (directory.appendingPathComponent("assembly.stl"), missing, missingParts)
     }
 
     @concurrent static func loadDrawing(_ url: URL) async throws -> [SolidWorksSheet] {

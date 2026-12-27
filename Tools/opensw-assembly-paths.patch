@@ -1,0 +1,16 @@
+--- a/sldprt/assembly.py
++++ b/sldprt/assembly.py
+@@ -62,4 +62,5 @@
+     #: The part configuration the instance shows (``swConfigurationName``).
+     configuration: str = ""
++    reference_path: str = ""
+
+     def placer(self, p) -> tuple[float, float, float]:
+@@ -157,5 +158,6 @@
+                 f"{prefixe}{nom}", PureWindowsPath(chemin).name, matrice, c, s,
+                 hors_nomenclature=ref.get("swExcludeFromBOM") == "YES",
+-                configuration=ref.get("swConfigurationName") or ""))
++                configuration=ref.get("swConfigurationName") or "",
++                reference_path=chemin))
+
+     modele = modele_de(tete.get("id"))

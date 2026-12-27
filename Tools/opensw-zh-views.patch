@@ -1,21 +1,82 @@
 --- a/sldprt/drawing.py
 +++ b/sldprt/drawing.py
-@@ -1136,6 +1136,18 @@
-     """
+@@ -464,5 +464,5 @@
+
+
+-def _vues(d: bytes) -> list[tuple[int, Vue]]:
++def _vues(d: bytes, *, signed_position: bool = False) -> list[tuple[int, Vue]]:
+     """Model views: nine orthonormal doubles, t, scale, position."""
+     out = []
+@@ -480,5 +480,7 @@
+         s = unpack_from("<d", d, i + 96)[0]
+         pos = unpack_from("<2d", d, i + 106)
+-        if not (0 < s < 1e4 and all(0 <= p < 10 for p in pos)
++        on_sheet = all(0 <= p < 10 for p in pos)
++        signed_detail = signed_position and all(0 < abs(p) < 10 for p in pos)
++        if not (0 < s < 1e4 and (on_sheet or signed_detail)
+                 and all(math.isfinite(x) and abs(x) < 10 for x in t)):
+             continue
+@@ -665,11 +665,16 @@
+                     and 1 <= k < 500_000):
+                 pts = _doubles(vb, i + 12, 3 * k)
+-                if pts is not None:
+-                    trouve = True
+-                    j = next((x for x, (at, _, _) in enumerate(noms) if at > i), None)
+-                    if j is not None:
+-                        paquets[j][2].append(
+-                            (i, corps, genre,
+-                             [pts[3 * a : 3 * a + 3] for a in range(k)]))
++                j = next((x for x, (at, _, _) in enumerate(noms) if at > i), None)
++                # Both record layouts can match padding bytes. True edges
++                # contain at least two distinct points and no denormal noise.
++                valid = (pts is not None and k >= 2
++                         and all(p == 0 or abs(p) >= 1e-40 for p in pts)
++                         and any(pts[a:a + 3] != pts[:3] for a in range(3, 3 * k, 3)))
++                marker = (pts is not None and corps == 0 and genre != ARETE_ANCIENNE)
++                if (valid or marker) and j is not None:
++                    trouve = trouve or valid
++                    paquets[j][2].append(
++                        (i, corps, genre,
++                         [pts[3 * a : 3 * a + 3] for a in range(k)]))
+                     i += 12 + 24 * k
+                     continue
+@@ -1121,4 +1126,13 @@
+
+
++def _noms_chinois(defn: bytes) -> set[str]:
++    return {
++        lu[0]
++        for m in re.finditer(re.escape(UTF16), defn)
++        if (lu := _cstring(defn, m.start()))
++        and re.fullmatch(r"工程图视图[0-9]+", lu[0])
++    }
++
++
+ def _ordre_definition(defn: bytes, feuilles: list[str],
+                       n_vues: int = 0) -> list[tuple[str, str]]:
+@@ -1137,4 +1151,11 @@
      ordre = _ordre_des_noms(defn, feuilles, frozenset())
      if len(ordre) < n_vues:
 +        # Prefer the Chinese default view names to other named objects that
 +        # share the same class prefix in localized SolidWorks saves.
-+        chinois = {
-+            lu[0]
-+            for m in re.finditer(re.escape(UTF16), defn)
-+            if (lu := _cstring(defn, m.start()))
-+            and re.fullmatch(r"工程图视图[0-9]+", lu[0])
-+        }
++        chinois = _noms_chinois(defn)
 +        if chinois:
 +            localise = _ordre_des_noms(defn, feuilles, chinois)
 +            if len(localise) == n_vues:
 +                return localise
          autre = _ordre_des_noms(defn, feuilles, _vues_par_classe(defn))
          if len(autre) > len(ordre):
-             return autre
+@@ -1211,4 +1232,13 @@
+
+     lues = [(at, v) for at, v in _vues(dl) if at > fin_feuilles]
++    # A detail may keep a negative model origin. Admit signed origins only
++    # when they complete the list of named views from the saved drawing.
++    chinois = _noms_chinois(definition)
++    if len(chinois) > len(lues):
++        attendu = len(_ordre_des_noms(definition, [f.nom for f in feuilles], chinois))
++        if attendu > len(lues):
++            signed = [(at, v) for at, v in _vues(dl, signed_position=True) if at > fin_feuilles]
++            if len(signed) == attendu:
++                lues = signed
+     vues = [v for _, v in lues]
+     ordre = _ordre_definition(definition, [f.nom for f in feuilles], len(vues))

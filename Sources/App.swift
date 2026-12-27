@@ -84,6 +84,11 @@ private struct AppCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: .command)
 
+            Button("指定装配体引用文件夹…") {
+                activeModel?.chooseAssemblyReferenceFolder()
+            }
+            .disabled(activeModel?.selectedItem?.format != .sldasm)
+
             Button("快速查看") {
                 activeModel?.triggerQuickLook()
             }

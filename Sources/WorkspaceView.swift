@@ -914,6 +914,31 @@ private struct FloatingInspectorGlassPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if model.selectedItem?.format == .sldasm {
+                        inspectorSection("装配体引用") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Button("指定引用文件夹…", systemImage: "folder.badge.plus") {
+                                    model.chooseAssemblyReferenceFolder()
+                                }
+                                if let folder = model.assemblyReferenceFolder {
+                                    Text(folder.path)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                        .truncationMode(.middle)
+                                    Button("恢复自动查找") { model.clearAssemblyReferenceFolder() }
+                                }
+                                if !model.missingAssemblyParts.isEmpty {
+                                    DisclosureGroup("缺失的零件文件") {
+                                        ForEach(model.missingAssemblyParts, id: \.self) { part in
+                                            Text(part).textSelection(.enabled)
+                                        }
+                                    }
+                                    .font(.caption)
+                                }
+                            }
+                        }
+                    }
                     if model.hasModel {
                         inspectorSection("包围盒尺寸（\(model.dimensionUnit)）") {
                             VStack(spacing: 6) {

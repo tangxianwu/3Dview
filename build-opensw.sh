@@ -27,12 +27,17 @@ upstream="$cache/OpenSW-$revision"
 [[ -d "$upstream/src/sldprt" ]] || tar -xzf "$cache/OpenSW.tar.gz" -C "$cache"
 patched="$cache/patched-$revision"
 [[ -d "$patched/sldprt" ]] || cp -R "$upstream/src" "$patched"
-patch -s -o "$cache/drawing.py.part" "$upstream/src/sldprt/drawing.py" "$project/Tools/opensw-zh-views.patch"
-if cmp -s "$cache/drawing.py.part" "$patched/sldprt/drawing.py"; then
-    unlink "$cache/drawing.py.part"
-else
-    mv "$cache/drawing.py.part" "$patched/sldprt/drawing.py"
-fi
+patch_module() {
+    local module="$1" source_patch="$2"
+    patch -s -o "$cache/$module.py.part" "$upstream/src/sldprt/$module.py" "$project/Tools/$source_patch"
+    if cmp -s "$cache/$module.py.part" "$patched/sldprt/$module.py"; then
+        unlink "$cache/$module.py.part"
+    else
+        mv "$cache/$module.py.part" "$patched/sldprt/$module.py"
+    fi
+}
+patch_module drawing opensw-zh-views.patch
+patch_module assembly opensw-assembly-paths.patch
 
 if [[ ! -x "$cache/venv/bin/python" ]]; then
     uv venv --python 3.12.16 "$cache/venv"
@@ -48,7 +53,7 @@ licenses="$bundle/Resources/Licenses"
 source="$licenses/OpenSW-source"
 mkdir -p "$source/Tools"
 cp "$cache/OpenSW.tar.gz" "$cache/olefile-0.47.zip" "$source/"
-cp "$project/Tools/opensw_view.py" "$project/Tools/opensw-zh-views.patch" "$source/Tools/"
+cp "$project/Tools/opensw_view.py" "$project/Tools"/opensw-*.patch "$source/Tools/"
 cp "$project/build-opensw.sh" "$source/"
 cp "$upstream/LICENSE" "$licenses/OpenSW-AGPL.txt"
 cp "$upstream/NOTICE" "$licenses/OpenSW-NOTICE.txt"

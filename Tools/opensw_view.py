@@ -2,13 +2,17 @@
 """Convert locally saved SolidWorks graphics to SVG sheets or a binary STL."""
 
 import argparse
-from pathlib import Path
+import json
+import os
+from pathlib import Path, PureWindowsPath
 import re
 import struct
+import subprocess
+from tempfile import TemporaryDirectory
 from unicodedata import normalize
 from xml.etree import ElementTree
 
-from sldprt.assembly import Assembly, AssemblyError, _faces, read_assembly, to_stl
+from sldprt.assembly import Assembly, AssemblyError, Composant, _faces, read_assembly, to_stl
 from sldprt.container import ContainerError, open_container
 from sldprt.drawing import read_drawing, to_svg
 from sldprt.properties import sheets as saved_sheet_previews
@@ -28,20 +32,26 @@ def drawing(source: Path, output: Path) -> None:
     (output / "sheet-count.txt").write_text(str(len(sheets)), encoding="ascii")
 
 
-def part_faces(part: Path, configuration: str) -> list:
-    """Use the part's own tessellation only for its saved configuration."""
+def part_faces(part: Path, configuration: str, helpers: Path | None = None,
+               scratch: Path | None = None) -> list:
+    """Read a saved tessellation or rebuild a single saved configuration."""
     try:
         container = open_container(part)
         display = container.get("Contents/DisplayLists")
         features = container.get("swXmlContents/Features")
-        if display is None or features is None:
+        if features is None:
             return []
         configs = ElementTree.fromstring(bytes(features.data)).findall(".//{*}swConfiguration")
         active = [item for item in configs if item.get("swMostRecentConfiguration") == "YES"]
         saved = active or configs
         if len(saved) != 1 or configuration != saved[0].get("swName"):
             return []
-        return _faces(display.data, 0, len(display.data))
+        if display is not None:
+            faces = _faces(display.data, 0, len(display.data))
+            if faces:
+                return faces
+        if len(configs) == 1 and helpers is not None and scratch is not None:
+            return tessellate_part(part, helpers, scratch)
     except (ContainerError, OSError, ValueError, ElementTree.ParseError, struct.error):
         return []
 
@@ -50,34 +60,95 @@ def filename_key(name: str) -> str:
     return normalize("NFC", name).casefold()
 
 
-def fill_missing_parts(visible: list, directory: Path) -> None:
-    parts = {}
-    try:
-        siblings = list(directory.iterdir())
-    except OSError:
+def tessellate_part(part: Path, helpers: Path, scratch: Path) -> list:
+    with TemporaryDirectory(dir=scratch) as directory:
+        step = Path(directory) / "part.step"
+        stl = step.with_suffix(".stl")
+        for arguments in (
+            [helpers / "cadmpeg", "convert", part, "-o", step, "--reject-empty"],
+            [helpers / "step-to-stl", step, stl],
+        ):
+            try:
+                subprocess.run(arguments, check=True, timeout=40, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                return []
+        data = stl.read_bytes()
+        if len(data) < 84 or len(data) != 84 + 50 * struct.unpack_from("<I", data, 80)[0]:
+            return []
+        # Open CASCADE writes millimetres. OpenSW places part vertices in metres.
+        points = [
+            tuple(tuple(triangle[i + axis] / 1000 for axis in range(3)) for i in (3, 6, 9))
+            for triangle in struct.iter_unpack("<12fH", memoryview(data)[84:])
+        ]
+        return [points] if points else []
+
+
+def index_parts(root: Path, names: set[str]) -> dict[str, list[Path]]:
+    parts: dict[str, list[Path]] = {}
+    for directory, subdirectories, filenames in os.walk(root):
+        subdirectories[:] = [name for name in subdirectories if not name.startswith(".")]
+        for name in filenames:
+            key = filename_key(name)
+            if key in names:
+                entry = Path(directory) / name
+                if not entry.is_symlink() and entry.is_file():
+                    parts.setdefault(key, []).append(entry)
+    return parts
+
+
+def choose_reference(component: Composant, root: Path, parts: dict[str, list[Path]]) -> Path | None:
+    matches = parts.get(filename_key(component.fichier), [])
+    if len(matches) <= 1:
+        return next(iter(matches), None)
+
+    reference = PureWindowsPath(component.reference_path)
+    reference_tail = tuple(filename_key(p) for p in reference.parts if p != reference.anchor)
+    def rank(path: Path) -> tuple[int, bool]:
+        tail = tuple(filename_key(p) for p in path.relative_to(root).parts)
+        length = 0
+        for actual, expected in zip(reversed(tail), reversed(reference_tail)):
+            if actual != expected:
+                break
+            length += 1
+        return max(1, length), path.parent == root
+
+    best = max(rank(path) for path in matches)
+    selected = [path for path in matches if rank(path) == best]
+    return selected[0] if len(selected) == 1 else None
+
+
+def fill_missing_parts(visible: list[Composant], directory: Path,
+                       reference_root: Path | None = None, helpers: Path | None = None,
+                       scratch: Path | None = None) -> None:
+    missing = [component for component in visible if not component.faces]
+    names = {filename_key(c.fichier) for c in missing if Path(c.fichier).suffix.lower() == ".sldprt"}
+    if not names:
         return
-    for entry in siblings:
-        if entry.suffix.lower() == ".sldprt" and not entry.is_symlink() and entry.is_file():
-            parts.setdefault(filename_key(entry.name), []).append(entry)
+    roots = dict.fromkeys(root for root in (reference_root, directory) if root is not None)
+    indices = [(root, index_parts(root, names)) for root in roots]
 
     cache = {}
-    for component in visible:
-        if component.faces:
-            continue
-        matches = parts.get(filename_key(component.fichier), [])
-        if len(matches) == 1:
-            key = (matches[0], component.configuration)
+    for component in missing:
+        for root, parts in indices:
+            match = choose_reference(component, root, parts)
+            if match is None:
+                continue
+            key = (match, component.configuration)
             if key not in cache:
-                cache[key] = part_faces(*key)
+                cache[key] = part_faces(*key, helpers=helpers, scratch=scratch)
             component.faces = cache[key]
+            if component.faces:
+                break
 
 
-def assembly(source: Path, output: Path) -> None:
+def assembly(source: Path, output: Path, reference_root: Path | None = None,
+             helpers: Path | None = None) -> None:
     model = read_assembly(source)
     visible = [item for item in model.composants if not (item.cache or item.supprime)]
     if any(not item.faces for item in visible):
-        fill_missing_parts(visible, source.parent)
-    missing = sum(not item.faces for item in visible)
+        fill_missing_parts(visible, source.parent, reference_root, helpers, output)
+    missing = [item for item in visible if not item.faces]
     triangle_count = sum(len(face) for item in visible for face in item.faces)
     if not triangle_count:
         raise AssemblyError("no visible component has a mesh")
@@ -89,7 +160,9 @@ def assembly(source: Path, output: Path) -> None:
             if item.faces:
                 # Drop each component export's header and keep its placed triangles.
                 stl.write(memoryview(to_stl(Assembly([item])))[84:])
-    (output / "missing.txt").write_text(str(missing), encoding="ascii")
+    (output / "missing.txt").write_text(str(len(missing)), encoding="ascii")
+    names = sorted({item.fichier or item.nom for item in missing}, key=filename_key)
+    (output / "missing-parts.json").write_text(json.dumps(names, ensure_ascii=False), encoding="utf-8")
 
 
 def main() -> None:
@@ -97,9 +170,13 @@ def main() -> None:
     parser.add_argument("format", choices=("drawing", "assembly"))
     parser.add_argument("input", type=Path)
     parser.add_argument("output_directory", type=Path)
+    parser.add_argument("--reference-folder", type=Path)
+    parser.add_argument("--helpers", type=Path)
     args = parser.parse_args()
-    convert = drawing if args.format == "drawing" else assembly
-    convert(args.input, args.output_directory)
+    if args.format == "drawing":
+        drawing(args.input, args.output_directory)
+    else:
+        assembly(args.input, args.output_directory, args.reference_folder, args.helpers)
 
 
 if __name__ == "__main__":

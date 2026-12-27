@@ -253,6 +253,8 @@ final class WorkspaceModel {
     var drawingSheets: [SolidWorksSheet] = []
     var loadError: String?
     var renderNotice: String?
+    var missingAssemblyParts: [String] = []
+    private var assemblyReferenceFolders: [URL: URL] = [:]
     var isNoticeDismissed = false
     var hasReferenceGeometry = false
     var showsReferenceGeometry: Bool
@@ -346,6 +348,41 @@ final class WorkspaceModel {
         return renderNotice
     }
 
+    var assemblyReferenceFolder: URL? {
+        selectedID.flatMap { assemblyReferenceFolders[$0] }
+    }
+
+    func chooseAssemblyReferenceFolder() {
+        guard let item = selectedItem, item.format == .sldasm else { return }
+        let panel = NSOpenPanel()
+        panel.title = "指定装配体引用文件夹"
+        panel.prompt = "查找零件"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = assemblyReferenceFolder ?? item.url.deletingLastPathComponent()
+
+        let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let folder = panel.url else { return }
+            self?.setAssemblyReferenceFolder(folder.standardizedFileURL, for: item.url)
+        }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: handleSelection)
+        } else {
+            handleSelection(panel.runModal())
+        }
+    }
+
+    func clearAssemblyReferenceFolder() {
+        guard let url = selectedID else { return }
+        setAssemblyReferenceFolder(nil, for: url)
+    }
+
+    private func setAssemblyReferenceFolder(_ folder: URL?, for url: URL) {
+        assemblyReferenceFolders[url] = folder
+        removeCachedFiles(for: [url])
+        if selectedID == url { displaySelectedFile() }
+    }
+
     func chooseFiles(window: NSWindow? = nil) {
         let panel = NSOpenPanel()
         panel.title = "打开三维模型"
@@ -428,6 +465,7 @@ final class WorkspaceModel {
         hasEdges = false
         loadError = nil
         renderNotice = nil
+        missingAssemblyParts = []
         isNoticeDismissed = false
         formattedDimensions = ""
         importedDimensions = []
@@ -458,6 +496,7 @@ final class WorkspaceModel {
 
         reading = key
         discardCurrentRead = false
+        let assemblyReferenceFolder = assemblyReferenceFolders[url]
         Task {
             let result: Result<LoadedFile, any Error>
             do {
@@ -466,7 +505,8 @@ final class WorkspaceModel {
                     guard !sheets.isEmpty else { throw ModelError(message: "工程图没有可显示的图页。") }
                     result = .success(.drawing(sheets))
                 } else {
-                    let mesh = try await RenderMesh.load(url, device: device, showReferences: key.showsReferences)
+                    let mesh = try await RenderMesh.load(url, device: device, showReferences: key.showsReferences,
+                                                         assemblyReferenceFolder: assemblyReferenceFolder)
                     result = .success(.mesh(mesh))
                 }
             } catch {
@@ -507,6 +547,7 @@ final class WorkspaceModel {
         loadError = nil
         isMeasuring = false
         renderNotice = mesh.notice
+        missingAssemblyParts = mesh.missingAssemblyParts
         isNoticeDismissed = false
         hasReferenceGeometry = mesh.hasReferenceGeometry
         hasEdges = mesh.edges != nil
